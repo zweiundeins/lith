@@ -29,11 +29,33 @@ type Entry struct {
 }
 
 // TabState is the state of one tab, a row in tab_state: the op id of its
-// last signature, and why that added no entry, if it did not.
+// last signature, and what became of it. A refused op says why (Refusal),
+// and names the field the reason is about when it is one (Field: "name",
+// "message"); an op that went through says what it did (Said). The tab's
+// view renders them with the op's ack, and the next op replaces them.
 type TabState struct {
 	Op      string `json:"op,omitempty"`
 	Refusal string `json:"refusal,omitempty"`
+	Field   string `json:"field,omitempty"`
+	Said    string `json:"said,omitempty"`
 }
 
 // Accepted reports whether the tab's last signature added an entry.
 func (s TabState) Accepted() bool { return s.Op != "" && s.Refusal == "" }
+
+// Refuse records why the op changed nothing, in words the person reads.
+// field, when given, names the input the reason is about: the page shows
+// the reason under it and moves the focus there. Without one, the reason
+// stands in the form's outcome slot.
+func (s *TabState) Refuse(reason string, field ...string) {
+	s.Refusal, s.Said, s.Field = reason, "", ""
+	if len(field) > 0 {
+		s.Field = field[0]
+	}
+}
+
+// Say records what the op did, in words the person reads, for an op whose
+// change does not show where the person acted on its own (a form that
+// stays open): the page shows it in the form's outcome slot once the op's
+// ack arrives.
+func (s *TabState) Say(text string) { s.Said = text }

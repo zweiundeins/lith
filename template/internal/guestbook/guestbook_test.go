@@ -27,7 +27,7 @@ func TestSign(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, total, state := read(t, db, "s1", "t1")
-	if total != 1 || entries[0].Name != "Ada" || state.Op != "op1" || !state.Accepted() {
+	if total != 1 || entries[0].Name != "Ada" || state.Op != "op1" || !state.Accepted() || state.Said != "Signed. Thank you, Ada." {
 		t.Fatalf("signed: %d %+v, tab %+v", total, entries, state)
 	}
 	if got := touched(); !slices.Equal(got, []string{"guestbook", "tab:t1"}) {
@@ -40,21 +40,41 @@ func TestSign(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, total, state = read(t, db, "s1", "t1")
-	if total != 1 || state.Op != "op2" || state.Accepted() || state.Refusal == "" {
+	// It names no field, and replaces what the last op said.
+	if total != 1 || state.Op != "op2" || state.Accepted() || state.Refusal != "That is the newest entry already." || state.Field != "" || state.Said != "" {
 		t.Fatalf("repeated: %d entries, tab %+v", total, state)
 	}
 	if got := touched(); !slices.Equal(got, []string{"tab:t1"}) {
 		t.Errorf("a refusal touched %v", got)
 	}
 
-	// A blank name is the person's input: refused, and the tab hears why.
+	// A blank name is the person's input: refused at the field, and the
+	// tab hears why.
 	sign.Op, sign.Name = "op3", "  "
 	if err := w.Do(ctx, sign); err != nil {
 		t.Fatal(err)
 	}
 	_, total, state = read(t, db, "s1", "t1")
-	if total != 1 || state.Op != "op3" || state.Refusal != "A name has 1 to 40 characters." {
+	if total != 1 || state.Op != "op3" || state.Refusal != "A name has 1 to 40 characters." || state.Field != "name" {
 		t.Fatalf("a blank name: %d entries, tab %+v", total, state)
+	}
+	sign.Op, sign.Name, sign.Message = "op4", "Ada", strings.Repeat("x", guestbook.MaxMessage+1)
+	if err := w.Do(ctx, sign); err != nil {
+		t.Fatal(err)
+	}
+	_, total, state = read(t, db, "s1", "t1")
+	if total != 1 || state.Op != "op4" || state.Refusal != "A message has 1 to 280 characters." || state.Field != "message" {
+		t.Fatalf("a long message: %d entries, tab %+v", total, state)
+	}
+
+	// The next signature replaces the refusal with what it said.
+	sign.Op, sign.Name, sign.Message = "op5", "Bea", "Hi"
+	if err := w.Do(ctx, sign); err != nil {
+		t.Fatal(err)
+	}
+	_, total, state = read(t, db, "s1", "t1")
+	if total != 2 || state != (guestbook.TabState{Op: "op5", Said: "Signed. Thank you, Bea."}) {
+		t.Fatalf("signed again: %d entries, tab %+v", total, state)
 	}
 
 	// A signature without its op never comes from a page of ours.

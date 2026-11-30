@@ -44,16 +44,19 @@ func (c Sign) Apply(tx *writer.Tx) error {
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return err
 	case !fits(name, MaxName):
-		state.Refusal = fmt.Sprintf("A name has 1 to %d characters.", MaxName)
+		state.Refuse(fmt.Sprintf("A name has 1 to %d characters.", MaxName), "name")
 	case !fits(message, MaxMessage):
-		state.Refusal = fmt.Sprintf("A message has 1 to %d characters.", MaxMessage)
+		state.Refuse(fmt.Sprintf("A message has 1 to %d characters.", MaxMessage), "message")
 	case err == nil && lastName == name && lastMessage == message:
-		state.Refusal = "That is the newest entry already."
+		state.Refuse("That is the newest entry already.")
 	default:
 		if _, err := tx.Exec(`INSERT INTO entries (name, message, at) VALUES (?, ?, ?)`, name, message, c.At.Unix()); err != nil {
 			return err
 		}
 		tx.Touch(Topic)
+		// The form stays open and the entry lands below it, a screen away
+		// on a phone: the form's outcome slot confirms it.
+		state.Say("Signed. Thank you, " + name + ".")
 	}
 
 	data, err := json.Marshal(state)

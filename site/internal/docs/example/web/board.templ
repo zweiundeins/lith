@@ -16,6 +16,11 @@ type PageData struct {
 	Prefs    board.Prefs
 }
 
+// Page is the board's document. Its style keeps the live regions (the
+// problem line, the outcome, the update notice) out of the flow while they
+// are empty, but in the accessibility tree, where display: none would not
+// keep them: they are on the page before their text, so a screen reader
+// announces the text.
 templ Page(p PageData) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -23,6 +28,7 @@ templ Page(p PageData) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>{ p.Board.Name }</title>
+			<style>.problem:empty, #outcome:empty, #update:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }</style>
 			<script type="module" src={ p.Datastar }></script>
 		</head>
 		<body>
@@ -47,7 +53,7 @@ templ Content(b board.Board, lanes [][]byte) {
 			<input data-bind="_title" maxlength={ strconv.Itoa(board.MaxTitle) } required aria-label="New card" data-attr:readonly={ pending("add") } data-preserve-attr="readonly"/>
 			<button type="submit" data-attr:aria-busy={ busy("add") } data-preserve-attr="aria-busy">Add</button>
 		</form>
-		<p class="problem" role="alert" data-show="$_problem" data-text="$_problem"></p>
+		<p class="problem" role="alert" data-text="$_problem"></p>
 		@Outcome(board.TabState{})
 		@Board(lanes)
 		@NoPanel()

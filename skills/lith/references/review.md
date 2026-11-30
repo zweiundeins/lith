@@ -157,8 +157,8 @@ pattern matches.
   a removal asked; the removal still says it is done. A change the person
   cannot tell from the old value (a rotated token), or an op that may leave
   the view as it was, confirms in a slot of its own.
-- ``rg -n -U 'role="status"[^>]*data-show|data-show[^>]*role="status"' -g '*.templ' -g '*.go'``:
-  a status region shown with its text is often silent to a screen reader.
+- ``rg -n -U 'role="(status|alert)"[^>]*data-show|data-show[^>]*role="(status|alert)"' -g '*.templ' -g '*.go'``:
+  a status or alert region shown with its text is often silent to a screen reader.
   The region is on the page, empty, and the text is written into it
   (recipes.md, Saved state and live regions). A region a frame inserts
   with its text inside is the same mistake, which no pattern finds.
