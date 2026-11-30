@@ -8,7 +8,7 @@ order: 9
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
-## Unreleased
+## v0.5.12 (2026-11-30)
 
 - `live`: `Hub.NotifyAfter(streamID, viewKey, key, frame)` holds a notice until the stream has been sent a frame of `viewKey` that holds the commits made before the call, deferred renders included, and sends it in that write. A notice that fills a slot a view creates (a dialog, a one-time value such as a new API key) can no longer arrive before its slot, as it can with `Notify`. `Options.NoticeWait` (30 s) drops a notice that waits longer; `Notify` is unchanged.
 - Template: a command words its outcome with `TabState.Say` ("Signed. Thank you, Bea."), shown once with the op's ack, and `RefuseField(field, reason)` refuses about one field: the page puts the reason under it, marks it `aria-invalid` and moves the focus there. The tab's view now sends signals only, and its live regions (the outcome, the problem line) stay on the page, empty, before their text arrives. An app made from an earlier template keeps working; copy the change from a new `lith-new` project to get it.
