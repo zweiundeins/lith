@@ -32,7 +32,7 @@ templ Content(b board.Board, lanes [][]byte) {
 			<input data-bind="_title" maxlength={ strconv.Itoa(board.MaxTitle) } required aria-label="New card" data-attr:readonly={ pending("add") } data-preserve-attr="readonly"/>
 			<button type="submit" data-attr:aria-busy={ busy("add") } data-preserve-attr="aria-busy">Add</button>
 		</form>
-		<p class="problem" role="alert" data-show="$_problem" data-text="$_problem"></p>
+		<p class="problem" role="alert" data-text="$_problem"></p>
 		@Outcome(board.TabState{})
 		@Board(lanes)
 		@NoPanel()
@@ -306,11 +306,13 @@ How each reaches the page. Outcomes, rules 2, 4 and 5 after a command, are writt
 
 A toast for an outcome shows once per op. The tab's view renders the outcome's text with the op's ack, and the page shows the toast where it ends the pending state, in `patched` on `#ops`, which happens once, when it first sees that op's ack while the op is pending. It lives on `#ops` for the reason rule 4 gives: when the toast is needed, the place the person acted is often gone ([Where the op's ending lives](#where-the-ops-ending-lives)). A stream that reconnects renders the row again with the same ack, but the page has settled that op already, so no toast comes twice. After a reload, no op is pending: the row's outcome renders as state, in its region, and not as a toast.
 
+A form that stays open confirms in the form itself, with the command's words. The template's guestbook does: `Sign` records what it did with `TabState.Say`, "Signed. Thank you, Ada.", or why it refused with `TabState.Refuse`, or `TabState.RefuseField` for a reason about one field, and the tab's view patches them with the op's ack. The page shows a refusal that names a field under that field, in an element the field names in `aria-describedby`, sets the field's `aria-invalid` and moves the focus to it; the rest goes to the form's outcome slot, a live region. The field's reason has no live role: the field reads it when it takes the focus, and a role would announce it twice. It moves the focus only when the ack settles an op that was pending, so a reconnect that brings the row again leaves the focus where the person put it.
+
 An op that navigates loses its toast: the next document has a new tab, and its row holds nothing. The outcome travels in the next document's query, `/pools?left=12`, which that document checks against the data before it says anything, or on a row of the person's. A return from another site, a payment page's return URL, works the same way: the query picks which outcome to show, and the data says what it is, never a fixed thanks.
 
 ### Saved state and live regions
 
-A screen reader announces a change inside a live region it already knows. So a `role="status"` region is on the page, empty, before its text is written into it with `data-text`. A region shown with `data-show`, its text already inside, or one a frame inserts with its text, looks right in the markup and is often silent. While it is empty it stays out of the flow, not `display: none`, which would take it out of the accessibility tree.
+A screen reader announces a change inside a live region it already knows. So a `role="status"` region is on the page, empty, before its text is written into it with `data-text`; the same goes for `role="alert"`, such as the board's problem line. A region shown with `data-show`, its text already inside, or one a frame inserts with its text, looks right in the markup and is often silent. While it is empty it stays out of the flow, not `display: none`, which would take it out of the accessibility tree.
 
 - A save that moves or removes its control, a card of questions that goes once answered, writes its saved text into a region outside the control.
 - `aria-checked` on a segmented choice is no saved state: the click set it before the save.

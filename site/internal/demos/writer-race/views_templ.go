@@ -226,7 +226,7 @@ func Stage(t track, waiting []Race, list []Race, now time.Time) templ.Component 
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<p class=\"outcome is-problem\" role=\"alert\" data-show=\"$_writerRace.problem\" data-text=\"$_writerRace.problem\"></p></div></form>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<p class=\"outcome is-problem\" role=\"alert\" data-text=\"$_writerRace.problem\"></p></div></form>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -1570,7 +1570,7 @@ func Embed(t track) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 143, "<p class=\"outcome is-problem\" role=\"alert\" data-show=\"$_writerRace.problem\" data-text=\"$_writerRace.problem\"></p></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 143, "<p class=\"outcome is-problem\" role=\"alert\" data-text=\"$_writerRace.problem\"></p></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

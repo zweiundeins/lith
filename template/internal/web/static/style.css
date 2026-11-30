@@ -47,9 +47,12 @@ form {
 	border-radius: 0.5rem;
 }
 
-label {
+.field {
 	display: grid;
 	gap: 0.25rem;
+}
+
+label {
 	color: var(--muted);
 }
 
@@ -92,17 +95,33 @@ button[aria-busy="true"] {
 }
 
 #outcome,
+.reason,
 .problem {
 	margin: 0;
 }
 
-#update:empty {
-	display: none;
+/* An empty live region (and a field's empty reason) leaves the flow but
+   stays in the accessibility tree, so the text written into it later is
+   announced. */
+#update:empty,
+#outcome:empty,
+.reason:empty,
+.problem:empty {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
 }
 
 .refused,
+.reason,
 .problem {
 	color: var(--refused);
+}
+
+[aria-invalid="true"] {
+	border-color: var(--refused);
 }
 
 #entries ul {

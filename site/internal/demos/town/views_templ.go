@@ -426,7 +426,7 @@ func Stage(b Bounds, m moment, me string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "<p class=\"outcome is-problem\" role=\"alert\" style=\"display: none\" data-show=\"$_town.problem\" data-text=\"$_town.problem\"></p></div><section class=\"town-log\" aria-labelledby=\"town-when\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "<p class=\"outcome is-problem\" role=\"alert\" data-text=\"$_town.problem\"></p></div><section class=\"town-log\" aria-labelledby=\"town-when\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

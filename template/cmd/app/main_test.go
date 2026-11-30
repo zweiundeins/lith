@@ -240,7 +240,7 @@ func sign(t *testing.T, base string) {
 			}
 		}
 	}
-	next(`"sign":{"ack":"","refused":false}`)
+	next(`"sign":{"ack":"","refused":false,`)
 
 	req, _ = http.NewRequest("POST", base+"/cmd/sign", strings.NewReader(`{"name":"Ada","message":"Hello"}`))
 	req.Header.Set("Tab-Id", "tab1")
@@ -256,7 +256,7 @@ func sign(t *testing.T, base string) {
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("sign: %d", res.StatusCode)
 	}
-	next(`"sign":{"ack":"op1","refused":false}`)
+	next(`"sign":{"ack":"op1","refused":false,`)
 }
 
 // TestStaticWithoutCookie: the static files are mounted outside the

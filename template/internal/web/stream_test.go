@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -53,19 +54,93 @@ func TestSignOnTheStream(t *testing.T) {
 
 	events := listen(t, c, base+"/stream?tab=tab1", nil)
 	next(t, events, `<section id="entries"`)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 
 	if code := post(t, c, base+"/cmd/sign", `{"tab":"tab1","op":"op1","name":"Ada","message":"Hello"}`); code != http.StatusNoContent {
 		t.Fatalf("sign: %d", code)
 	}
 	next(t, events, "<p>Hello</p>")
-	next(t, events, `"sign":{"ack":"op1","refused":false}`)
+	next(t, events, `"sign":{"ack":"op1","refused":false,"said":"Signed. Thank you, Ada."`)
 
 	if code := post(t, c, base+"/cmd/sign", `{"tab":"tab1","op":"op2","name":"Ada","message":"Hello"}`); code != http.StatusNoContent {
 		t.Fatalf("sign again: %d", code)
 	}
-	next(t, events, "That is the newest entry already.")
-	next(t, events, `"sign":{"ack":"op2","refused":true}`)
+	next(t, events, `"sign":{"ack":"op2","refused":true,"said":"","why":"That is the newest entry already.","field":""}`)
+}
+
+// TestOutcomes reads what a command records for its op on the tab's
+// stream: what it said comes once, with the op's ack, the next op replaces
+// it, and a stream that opens again brings it as the tab's state. A
+// refusal of what was typed names its field.
+func TestOutcomes(t *testing.T) {
+	base := start(t)
+	ada, bob := client(t, base), client(t, base)
+	events := listen(t, ada, base+"/stream?tab=tab1", nil)
+	next(t, events, `"sign":{"ack":"","refused":false,"said":"","why":"","field":""}`)
+
+	if code := post(t, ada, base+"/cmd/sign", `{"tab":"tab1","op":"op1","name":"Ada","message":"Hello"}`); code != http.StatusNoContent {
+		t.Fatalf("sign: %d", code)
+	}
+	said := `"sign":{"ack":"op1","refused":false,"said":"Signed. Thank you, Ada.","why":"","field":""}`
+	next(t, events, said)
+
+	// Another tab's signature changes the entries, not this tab's row: its
+	// view sends nothing, so what op1 said is not said again.
+	bobs := listen(t, bob, base+"/stream?tab=tab2", nil)
+	next(t, bobs, `"_synced":true`)
+	if code := post(t, bob, base+"/cmd/sign", `{"tab":"tab2","op":"op1","name":"Bob","message":"Hi"}`); code != http.StatusNoContent {
+		t.Fatalf("Bob signs: %d", code)
+	}
+	next(t, events, "<p>Hi</p>")
+	none(t, events, `"_ops"`, 200*time.Millisecond)
+
+	// The tab's stream opens again, as after a reconnect or a deploy: the
+	// row brings the same ack and words, which the page has settled.
+	again := listen(t, ada, base+"/stream?tab=tab1", nil)
+	next(t, again, said)
+
+	// A refusal of what was typed names the field, and replaces what op1
+	// said.
+	if code := post(t, ada, base+"/cmd/sign", `{"tab":"tab1","op":"op2","name":" ","message":"Hello"}`); code != http.StatusNoContent {
+		t.Fatalf("a blank name: %d", code)
+	}
+	next(t, again, `"sign":{"ack":"op2","refused":true,"said":"","why":"A name has 1 to 40 characters.","field":"name"}`)
+}
+
+// TestFieldRefusalMarkup checks the page's side of a refusal that names a
+// field: each field's input names its reason in aria-describedby and
+// takes aria-invalid from the op's field; the reason has no live role,
+// since the focus moves to the field, which reads it; the outcome and the
+// problem line are live regions on the page, empty, whose text the
+// signals write, never shown with data-show.
+func TestFieldRefusalMarkup(t *testing.T) {
+	base := start(t)
+	res, err := http.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	page := html.UnescapeString(string(b))
+	for _, want := range []string{
+		`<label for="sign-name">Name</label>`,
+		`<input id="sign-name"`,
+		`aria-describedby="sign-name-reason" data-attr:aria-invalid="$_ops.sign.field === 'name' ? 'true' : false"`,
+		`<p id="sign-name-reason" class="reason" data-text="$_ops.sign.field === 'name' ? $_ops.sign.why : ''"></p>`,
+		`<textarea id="sign-message"`,
+		`aria-describedby="sign-message-reason" data-attr:aria-invalid="$_ops.sign.field === 'message' ? 'true' : false"`,
+		`<p id="sign-message-reason" class="reason" data-text="$_ops.sign.field === 'message' ? $_ops.sign.why : ''"></p>`,
+		`<p id="outcome" role="status" data-text="$_notice || $_ops.sign.said || ($_ops.sign.field ? '' : $_ops.sign.why)"`,
+		`<p class="problem" role="alert" data-text="$_problem"></p>`,
+		`document.getElementById(k + '-' + e.field)?.focus()`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if strings.Contains(page, "data-show") {
+		t.Error("the page shows an element with data-show: a live region shown with its text is often silent")
+	}
 }
 
 // TestNotices reads on the tab's stream what no command decided: a
@@ -76,7 +151,7 @@ func TestNotices(t *testing.T) {
 	base, _, stop := startStoppable(t)
 	c := client(t, base)
 	events := listen(t, c, base+"/stream?tab=tab1", nil)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 	limited := ""
 	for i := range 20 {
 		op := "op" + strconv.Itoa(i)
@@ -100,8 +175,7 @@ func TestNotices(t *testing.T) {
 	if limited == "" {
 		t.Fatal("no signature reached the limit")
 	}
-	next(t, events, `<p id="outcome" role="status" class="refused">Too many signatures at once.`)
-	next(t, events, `"sign":{"ack":"`+limited+`","refused":true}`)
+	next(t, events, `"sign":{"ack":"`+limited+`","refused":true,"said":"","why":"","field":""}},"_notice":"Too many signatures at once.`)
 
 	// Over the limit, the tab and the op in the headers are enough: the
 	// notice goes out before the body is read, so a body that does not
@@ -112,7 +186,7 @@ func TestNotices(t *testing.T) {
 	if code := do(t, c, req); code != http.StatusTooManyRequests {
 		t.Fatalf("a request over the limit: %d, want 429", code)
 	}
-	next(t, events, `"sign":{"ack":"over","refused":true}`)
+	next(t, events, `"sign":{"ack":"over","refused":true,`)
 
 	stop()
 	next(t, events, `The server is updating. Back in a moment.`)
@@ -153,7 +227,7 @@ func TestRefresh(t *testing.T) {
 		t.Fatalf("the first event is %q", first)
 	}
 	next(t, events, `<section id="entries"`)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 	next(t, events, `{"_build":"new"}`)
 
 	events = open("tab2", "old", assets, true)
@@ -185,7 +259,7 @@ func TestSignNeedsAStream(t *testing.T) {
 		t.Fatalf("a tab without a stream: %d, want 409", code)
 	}
 	events := listen(t, ada, base+"/stream?tab=tab1", nil)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 	if code := post(t, bob, base+"/cmd/sign", `{"tab":"tab1","op":"op1","name":"Bob","message":"Hello"}`); code != http.StatusConflict {
 		t.Fatalf("another session's tab: %d, want 409", code)
 	}
@@ -215,7 +289,7 @@ func TestSlowLink(t *testing.T) {
 	}
 	events := listen(t, http.DefaultClient, base+"/stream?tab=tab1", http.Header{"Save-Data": {"on"}})
 	next(t, events, `<section id="entries"`)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 }
 
 // TestNewestFrame checks that the page loads lith's newest-frame.js after
@@ -270,7 +344,7 @@ func TestPacing(t *testing.T) {
 	base, hub := startHub(t)
 	c := client(t, base)
 	events := listen(t, c, base+"/stream?tab=tab1", nil)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 	if code := post(t, c, base+"/pace?tab=tab1", ""); code != http.StatusNoContent {
 		t.Fatalf("pace: %d", code)
 	}
@@ -299,7 +373,7 @@ func TestPacingIsTheSessionsOwn(t *testing.T) {
 	base, hub := startHub(t)
 	ada, bob := client(t, base), client(t, base)
 	events := listen(t, ada, base+"/stream?tab=tab1", nil)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 	if code := post(t, bob, base+"/pace?tab=tab1", ""); code != http.StatusNoContent {
 		t.Fatalf("pace from another session: %d", code)
 	}
@@ -331,7 +405,7 @@ func TestPacingLimits(t *testing.T) {
 	for i := range 7 {
 		tab := "tab" + strconv.Itoa(i)
 		events := listen(t, c, base+"/stream?tab="+tab, nil)
-		next(t, events, `"sign":{"ack":"","refused":false}`)
+		next(t, events, `"sign":{"ack":"","refused":false,`)
 		if code := post(t, c, base+"/pace?tab="+tab, ""); code != http.StatusNoContent {
 			t.Fatalf("pace %s: %d", tab, code)
 		}
@@ -342,7 +416,7 @@ func TestPacingLimits(t *testing.T) {
 
 	c = client(t, base)
 	events := listen(t, c, base+"/stream?tab=tab1", nil)
-	next(t, events, `"sign":{"ack":"","refused":false}`)
+	next(t, events, `"sign":{"ack":"","refused":false,`)
 	post(t, c, base+"/pace?tab=tab1", "")
 	token := sign(t, c, events, base, "op1", "Hello")
 	for range 80 {
@@ -356,7 +430,7 @@ func TestPacingLimits(t *testing.T) {
 	}
 
 	other := listen(t, c, base+"/stream?tab=tab2", nil)
-	next(t, other, `"sign":{"ack":"","refused":false}`)
+	next(t, other, `"sign":{"ack":"","refused":false,`)
 	post(t, c, base+"/pace?tab=tab2", "")
 	if code := post(t, c, base+"/cmd/sign", `{"tab":"tab2","op":"op2","name":"Ada","message":"Hello again"}`); code != http.StatusNoContent {
 		t.Fatalf("sign: %d", code)

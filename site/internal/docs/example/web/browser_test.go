@@ -458,6 +458,34 @@ func TestOpOutlivesItsForm(t *testing.T) {
 	p.Wait(t, problemJS+` === `+lostText, 10*time.Second)
 }
 
+// TestProblemIsALiveRegion checks the line the page speaks in: it is on
+// the page, empty and in the accessibility tree, before its text arrives,
+// and the text is written into that element, which a screen reader
+// announces. One shown with its text (data-show) is often silent.
+func TestProblemIsALiveRegion(t *testing.T) {
+	s := startWith(t, nil)
+	p := open(t, s)
+	var before bool
+	p.Eval(t, `(() => {
+		const e = document.querySelector('.problem')
+		window.problem = e
+		return !!e && e.getAttribute('role') === 'alert' && !e.hasAttribute('data-show') && e.textContent === '' && getComputedStyle(e).display !== 'none'
+	})()`, &before)
+	if !before {
+		t.Fatal("the problem line is not on the page, empty, before its text")
+	}
+	answer := s.hold(t, "/cmd/add", http.StatusBadRequest)
+	add(t, p, "Bad card")
+	p.Wait(t, pendingJS, 5*time.Second)
+	answer()
+	p.Wait(t, problemJS+` === 'That did not work. Try again.'`, 10*time.Second)
+	var same bool
+	p.Eval(t, `document.querySelector('.problem') === window.problem`, &same)
+	if !same {
+		t.Error("the problem's text came in an element of its own")
+	}
+}
+
 // TestHungRequestBlocksNoOther keeps a card's move unanswered and loses an
 // add: each op key counts its own requests, so the reconnect ends the add
 // while the move, still out, stays pending.

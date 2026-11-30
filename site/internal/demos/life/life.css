@@ -490,8 +490,16 @@
 		}
 	}
 
+	/* Empty, out of the flow but in the accessibility tree, so its text is
+	 * announced when it comes; it rises into place from there. */
 	.life__problem:empty {
-		display: none;
+		position: absolute;
+		inline-size: 1px;
+		block-size: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		opacity: 0;
+		translate: 0 0.375rem;
 	}
 }
 

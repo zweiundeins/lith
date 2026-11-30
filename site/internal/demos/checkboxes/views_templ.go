@@ -195,7 +195,7 @@ func Stage(w Window, tiles []shown, s Stats) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<p class=\"outcome is-problem cb__problem\" role=\"alert\" data-show=\"$_checkboxes.problem\" data-text=\"$_checkboxes.problem\"></p><div class=\"cb__frame\"><div class=\"cb-where\" aria-hidden=\"true\"><span>#1</span> <i class=\"cb-where__rail\"><b class=\"cb-where__mark\"></b></i> <span>#")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<p class=\"outcome is-problem cb__problem\" role=\"alert\" data-text=\"$_checkboxes.problem\"></p><div class=\"cb__frame\"><div class=\"cb-where\" aria-hidden=\"true\"><span>#1</span> <i class=\"cb-where__rail\"><b class=\"cb-where__mark\"></b></i> <span>#")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

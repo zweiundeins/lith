@@ -83,7 +83,7 @@ templ Stage(b Board, here, colour int, now time.Time) {
 				<button type="button" class="btn btn--sm" data-on:click={ reset } data-attr:aria-busy={ resetting }>Reset</button>
 			</div>
 		</div>
-		<p class="outcome is-refused life__problem" role="alert" data-show="$_life.problem" data-text="$_life.problem"></p>
+		<p class="outcome is-refused life__problem" role="alert" data-text="$_life.problem"></p>
 	</div>
 }
 

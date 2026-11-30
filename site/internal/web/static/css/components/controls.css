@@ -243,8 +243,16 @@
 			color: var(--lith-danger);
 		}
 
+		/* Empty, it leaves the flow but stays in the accessibility tree: a
+		 * live region on the page before its text is announced when the
+		 * text comes. display: none would take it out. */
 		&:empty {
-			display: none;
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			min-block-size: 0;
+			overflow: hidden;
+			clip-path: inset(50%);
 		}
 	}
 }

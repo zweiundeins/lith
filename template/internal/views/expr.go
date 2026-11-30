@@ -11,15 +11,16 @@ import (
 // signals are the page's, all local (_): an action sends only its payload,
 // and the stream only the signals openStream names.
 // $_ops holds the ops by key, here the form's alone ($_ops.sign): the
-// pending op id, the newest op the tab's row acks and whether it was
-// refused, the requests in flight and whether one must look again when
-// they end. $_synced tells whether the stream's tab view has spoken since
+// pending op id, the newest op the tab's row acks, whether it was refused,
+// what it said or why it was refused and the field the reason names, the
+// requests in flight and whether one must look again when they end.
+// $_notice is a notice in the outcome's place (web.notice). $_synced tells whether the stream's tab view has spoken since
 // it connected. $_build and $_assets are the build and the assets version
 // that rendered the page, and $_dirty whether the person has typed since
 // the last signature: the stream reports them for a refresh after a
 // deploy (web.refresh), which patches $_build once the page is current.
 func signals(p Page) string {
-	return fmt.Sprintf(`{_tab: %q, _build: %q, _assets: %q, _dirty: false, _slow: %s, _name: '', _message: '', _ops: {sign: {op: '', ack: '', refused: false, inflight: 0, recheck: false}}, _synced: false, _problem: ''}`, p.Tab, p.Build, p.Assets, slowLink)
+	return fmt.Sprintf(`{_tab: %q, _build: %q, _assets: %q, _dirty: false, _slow: %s, _name: '', _message: '', _ops: {sign: {op: '', ack: '', refused: false, said: '', why: '', field: '', inflight: 0, recheck: false}}, _notice: '', _synced: false, _problem: ''}`, p.Tab, p.Build, p.Assets, slowLink)
 }
 
 // OpsID is the element that keeps the page's ops: hidden, outside every
@@ -85,15 +86,21 @@ const behind = `@post('/pace?tab=' + $_tab, {requestCancellation: 'disabled'})`
 // on may go meanwhile. requestCancellation 'disabled': Datastar cancels a
 // request when another goes to the same URL, anywhere on the page. The
 // tab's stream brings the op's outcome, or a notice, back as
-// $_ops[key].ack.
+// $_ops[key].ack. It clears the last op's outcome and any notice: the
+// next outcome is then a change, which a live region announces, even when
+// its text is the same.
 func act(key, path, payload string) string {
 	return `((k, p) => {
 	const e = $_ops[k];
 	if (e.op && e.ack !== e.op) return;
 	$_problem = '';
+	$_notice = '';
 	const op = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 	e.op = op;
 	e.refused = false;
+	e.said = '';
+	e.why = '';
+	e.field = '';
 	e.recheck = false;
 	const c = document.createElement('i');
 	c.dataset.opKey = k;
@@ -139,7 +146,10 @@ else if (t === 'error') {
 }`
 
 // patched ends ops from the stream: an op whose ack the tab's view (or a
-// notice) brings settles, and the message empties once it was accepted;
+// notice) brings settles, the message empties once it was accepted, and a
+// refusal that names a field moves the focus to it (fieldID). Only an op
+// that was pending does, so a reconnect that brings the row again moves
+// nothing;
 // when the stream connected again ($_synced turns true) and the tab's row
 // does not ack an op, the op ends in the page's own words, unless a
 // request of its key is in flight: nothing is decided then, and fetched
@@ -151,6 +161,7 @@ const patched = `(() => {
 		const e = $_ops[k];
 		if (!!e.op && e.ack === e.op) {
 			e.op = '';
+			if (e.refused && e.field) document.getElementById(k + '-' + e.field)?.focus();
 			if (k === 'sign' && !e.refused) $_message = '';
 		}
 	}
@@ -161,6 +172,37 @@ const patched = `(() => {
 		else { e.op = ''; $_problem = 'That did not go through. Try again.' }
 	}
 })()`
+
+// fieldID is the id of the input of an op key's form that a refusal
+// names (TabState.Refuse), as patched finds it: sign-name.
+func fieldID(key, field string) string { return key + "-" + field }
+
+// reasonID is the id of the field's reason, which its input names in
+// aria-describedby.
+func reasonID(key, field string) string { return fieldID(key, field) + "-reason" }
+
+// reason is the text of the field's reason: the op's refusal when it names
+// the field, else empty.
+func reason(key, field string) string {
+	return fmt.Sprintf(`$_ops.%s.field === '%s' ? $_ops.%[1]s.why : ''`, key, field)
+}
+
+// invalid is aria-invalid for the field: data-attr writes true as an
+// empty value, which aria-invalid reads as false.
+func invalid(key, field string) string {
+	return fmt.Sprintf(`$_ops.%s.field === '%s' ? 'true' : false`, key, field)
+}
+
+// outcome is the text of the form's outcome slot: a notice, what the op
+// said, or a refusal that names no field.
+func outcome(key string) string {
+	return fmt.Sprintf(`$_notice || $_ops.%s.said || ($_ops.%[1]s.field ? '' : $_ops.%[1]s.why)`, key)
+}
+
+// refused marks the outcome slot as a refusal or a notice.
+func refused(key string) string {
+	return fmt.Sprintf(`!!$_notice || !$_ops.%s.field && !!$_ops.%[1]s.why`, key)
+}
 
 // opsPatches keeps patched to the acks and to $_synced: a click alone
 // never runs it.

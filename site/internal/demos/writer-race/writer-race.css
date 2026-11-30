@@ -84,8 +84,14 @@
 		display: grid;
 		gap: var(--lith-space-1);
 
+		/* Out of the flow while both lines are empty, not display: none,
+		 * which would take their live regions out of the accessibility tree. */
 		&:not(:has(.outcome:not(:empty))) {
-			display: none;
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
 		}
 	}
 

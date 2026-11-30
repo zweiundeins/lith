@@ -205,7 +205,7 @@ func (s *Server) sign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.limit.Allow(edge.ClientKey(r), 1, time.Now()) {
-		s.notify(r.Context(), id, op, "Too many signatures at once. Wait a moment, then try again.")
+		s.notify(id, op, "Too many signatures at once. Wait a moment, then try again.")
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -226,7 +226,7 @@ func (s *Server) sign(w http.ResponseWriter, r *http.Request) {
 		// The client went away: nobody waits for an answer or a notice.
 	default:
 		s.log.Error("sign failed", "err", err)
-		s.notify(r.Context(), id, op, "Your signature could not be saved. Try again in a moment.")
+		s.notify(id, op, "Your signature could not be saved. Try again in a moment.")
 		w.WriteHeader(http.StatusInternalServerError)
 	}
 }
@@ -234,8 +234,8 @@ func (s *Server) sign(w http.ResponseWriter, r *http.Request) {
 // notify sends the tab's stream a notice in place of the outcome of its
 // action op. The tab's view puts the outcome back with its next frame,
 // and a stream that reconnects never gets it.
-func (s *Server) notify(ctx context.Context, streamID, op, msg string) {
-	ev, err := notice(ctx, op, msg)
+func (s *Server) notify(streamID, op, msg string) {
+	ev, err := notice(op, msg)
 	if err != nil {
 		s.log.Error("notice", "err", err)
 		return

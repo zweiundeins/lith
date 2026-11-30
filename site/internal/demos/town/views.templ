@@ -60,7 +60,7 @@ templ Stage(b Bounds, m moment, me string) {
 				</div>
 				<p class="town-past" style="display: none" data-show="$_town.at !== 0">This is the town as it was. Press <b>Now</b> to build again.</p>
 				@Outcome(TabState{})
-				<p class="outcome is-problem" role="alert" style="display: none" data-show="$_town.problem" data-text="$_town.problem"></p>
+				<p class="outcome is-problem" role="alert" data-text="$_town.problem"></p>
 			</div>
 			<section class="town-log" aria-labelledby="town-when">
 				@When(m)

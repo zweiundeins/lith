@@ -207,12 +207,12 @@ Every command that writes names how the person sees its result: a re-render in p
 rg -n -i '(modal|dialog|sheet|drawer|panel).{0,40}(close|hide)|open\s*=\s*false|\.remove\(\)' -g '*.go' -g '*.templ' -g '*.js'
 ```
 
-### A status region shown with its text
+### A live region shown with its text
 
-A `role="status"` region that appears with `data-show`, its text already in it, looks right in the markup and is often silent: a screen reader announces a change inside a live region it already knows. The region is on the page, empty, and the text is written into it with `data-text`; hidden out of the flow while empty, not with `display: none`. A region a frame inserts with its text inside is the same mistake, which no pattern finds ([Pages: which feedback to give](/docs/guides/pages#saved-state-and-live-regions)).
+A `role="status"` or `role="alert"` region that appears with `data-show`, its text already in it, looks right in the markup and is often silent: a screen reader announces a change inside a live region it already knows. The region is on the page, empty, and the text is written into it with `data-text`; hidden out of the flow while empty, not with `display: none`. A region a frame inserts with its text inside is the same mistake, which no pattern finds ([Pages: which feedback to give](/docs/guides/pages#saved-state-and-live-regions)).
 
 ```sh
-rg -n -U 'role="status"[^>]*data-show|data-show[^>]*role="status"' -g '*.templ' -g '*.go'
+rg -n -U 'role="(status|alert)"[^>]*data-show|data-show[^>]*role="(status|alert)"' -g '*.templ' -g '*.go'
 ```
 
 ### The focus and the outcome after an action
