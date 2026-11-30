@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,11 +160,12 @@ func TestNotifyWithoutAStream(t *testing.T) {
 	}
 }
 
-// Notify races streams that open, replace one another and leave, and
-// views that change.
+// Notify and NotifyAfter race streams that open, replace one another and
+// leave, views they start and stop watching, and views that change.
 func TestNotifyRaces(t *testing.T) {
 	h := start(t, Options{Tick: time.Millisecond, PendingWatch: 50 * time.Millisecond})
 	page := text("page", []string{"page"}, func(context.Context, *sql.Tx) (string, error) { return "page", nil })
+	dialog := text("dialog", []string{"page"}, func(context.Context, *sql.Tx) (string, error) { return "open", nil })
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -177,7 +179,14 @@ func TestNotifyRaces(t *testing.T) {
 		})
 		wg.Go(func() {
 			for j := 0; ctx.Err() == nil; j++ {
-				h.Notify("tab"+strconv.Itoa(j%3), "k"+strconv.Itoa(j%2), notice(strconv.Itoa(j)))
+				id := "tab" + strconv.Itoa(j%3)
+				h.Notify(id, "k"+strconv.Itoa(j%2), notice(strconv.Itoa(j)))
+				h.NotifyAfter(id, []string{"page", "dialog"}[j%2], "k"+strconv.Itoa(j%3), notice(strconv.Itoa(j)))
+				if j%5 == 0 {
+					h.Watch(id, dialog)
+				} else if j%7 == 0 {
+					h.Unwatch(id, "dialog")
+				}
 				h.Changed([]string{"page"})
 			}
 		})
@@ -414,5 +423,169 @@ func TestNotifyCap(t *testing.T) {
 	}
 	if len(s.held) != MaxNotices || s.held[0].key != "h0" {
 		t.Fatalf("%d held from %q", len(s.held), s.held[0].key)
+	}
+}
+
+// A view whose stream still has a frame of it waiting defers its render:
+// a notice of Notify after the commit then goes out with the frame that
+// waited, ahead of the commit's, which would overwrite what the notice
+// fills. One of NotifyAfter waits for the deferred render and goes out
+// after its frame.
+func TestNotifyAfterADeferredRender(t *testing.T) {
+	h := start(t, Options{Tick: 2 * time.Millisecond})
+	var n atomic.Int64
+	n.Store(1)
+	b := newBlockingWrite("a1")
+	serve(h, Spec{ID: "tab", Views: byteNumbers(&n, "a"), Write: b.write}, "")
+	<-b.entered
+	n.Store(2)
+	h.Changed([]string{"t"})
+	waitFor(t, "the frame in the slot", func() bool { return h.Stats().RendersByKey["a"] == 2 })
+	n.Store(3)
+	h.Changed([]string{"t"}) // the commit
+	waitFor(t, "the deferred render", func() bool { return h.Stats().RendersDeferred == 1 })
+	if !h.Notify("tab", "plain", "!") || !h.NotifyAfter("tab", "a", "after", "!") {
+		t.Fatal("no stream for the notices")
+	}
+	close(b.release)
+	waitFor(t, "the notice after the frame", func() bool { return slices.Contains(b.sent(), "after!") })
+	if got, want := b.sent(), []string{"a1", "a2", "plain!", "a3", "after!"}; !slices.Equal(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+}
+
+// A notice for a view the stream already has the newest frame of goes
+// out at once; one for a view the stream does not watch waits until the
+// stream watches it, and goes out after the view's first frame.
+func TestNotifyAfterAViewWatchedLater(t *testing.T) {
+	h := start(t, Options{Tick: 5 * time.Millisecond})
+	page := text("page", nil, func(context.Context, *sql.Tx) (string, error) { return "page", nil })
+	dialog := text("dialog", nil, func(context.Context, *sql.Tx) (string, error) { return "open", nil })
+	c := serve(h, Spec{ID: "tab", Views: []View{page}}, "")
+	waitFor(t, "the page", func() bool { return c.has(`<p id="page">page</p>`) })
+	if h.NotifyAfter("other", "page", "k", notice("x")) || h.NotifyAfter("tab", "", "k", notice("x")) || h.NotifyAfter("tab", "page", "k", nil) {
+		t.Fatal("NotifyAfter reported a stream that is not open, or took no view or frame")
+	}
+	h.NotifyAfter("tab", "page", "now", notice("now"))
+	waitFor(t, "the notice for the page", func() bool { return c.has(`<p id="outcome">now</p>`) })
+
+	h.NotifyAfter("tab", "dialog", "key", notice("the key"))
+	time.Sleep(30 * time.Millisecond)
+	if c.has(`<p id="outcome">the key</p>`) {
+		t.Fatal("the notice went out before the stream watched its view")
+	}
+	h.Watch("tab", dialog)
+	waitFor(t, "the notice", func() bool { return c.has(`<p id="outcome">the key</p>`) })
+	got := c.patches()
+	if f, n := slices.Index(got, `<p id="dialog">open</p>`), slices.Index(got, `<p id="outcome">the key</p>`); f < 0 || f > n {
+		t.Fatalf("the notice went out before the view's first frame: %q", got)
+	}
+}
+
+// A notice sent right after a commit goes out after the frame that commit
+// renders, whether the render is to come or under way.
+func TestNotifyAfterFollowsTheCommitsFrame(t *testing.T) {
+	h := start(t, Options{Tick: 3 * time.Millisecond})
+	var mu sync.Mutex
+	i := 0
+	page := text("dialog", []string{"tab"}, func(context.Context, *sql.Tx) (string, error) {
+		time.Sleep(2 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		return "row " + strconv.Itoa(i), nil
+	})
+	c := serve(h, Spec{ID: "tab", Views: []View{page}}, "")
+	waitFor(t, "the first frame", func() bool { return c.has(`<p id="dialog">row 0</p>`) })
+	for n := 1; n <= 20; n++ {
+		mu.Lock()
+		i = n
+		mu.Unlock()
+		h.Changed([]string{"tab"})
+		h.NotifyAfter("tab", "dialog", "notice", notice("notice "+strconv.Itoa(n)))
+		frame, want := `<p id="dialog">row `+strconv.Itoa(n)+`</p>`, `<p id="outcome">notice `+strconv.Itoa(n)+`</p>`
+		waitFor(t, "the notice", func() bool { return c.has(want) })
+		got := c.patches()
+		if f, w := slices.Index(got, frame), slices.Index(got, want); f < 0 || f > w {
+			t.Fatalf("round %d: the notice went out before the commit's frame: %q", n, got)
+		}
+		time.Sleep(time.Duration(n%4) * time.Millisecond)
+	}
+}
+
+// A notice that waits longer than Options.NoticeWait never goes out.
+func TestNotifyAfterTimesOut(t *testing.T) {
+	h := start(t, Options{Tick: 5 * time.Millisecond, NoticeWait: 30 * time.Millisecond})
+	page := text("page", nil, func(context.Context, *sql.Tx) (string, error) { return "page", nil })
+	dialog := text("dialog", nil, func(context.Context, *sql.Tx) (string, error) { return "open", nil })
+	c := serve(h, Spec{ID: "tab", Views: []View{page}}, "")
+	waitFor(t, "the page", func() bool { return c.has(`<p id="page">page</p>`) })
+	h.NotifyAfter("tab", "dialog", "late", notice("late"))
+	time.Sleep(60 * time.Millisecond)
+	h.NotifyAfter("tab", "dialog", "fresh", notice("fresh"))
+	h.Watch("tab", dialog)
+	waitFor(t, "the fresh notice", func() bool { return c.has(`<p id="outcome">fresh</p>`) })
+	time.Sleep(20 * time.Millisecond)
+	if c.has(`<p id="outcome">late</p>`) {
+		t.Fatalf("a notice went out after its time: %q", c.patches())
+	}
+	h.mu.Lock()
+	s := h.byID["tab"]
+	h.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.held) != 0 || len(s.notes) != 0 {
+		t.Fatalf("the stream keeps %d held and %d queued notices", len(s.held), len(s.notes))
+	}
+}
+
+// A notice of NotifyAfter replaces a waiting notice with its key, of
+// Notify or NotifyAfter, and the last one goes out, once, after the frame
+// it waits for.
+func TestNotifyAfterReplacesByKey(t *testing.T) {
+	h := start(t, Options{Tick: 2 * time.Millisecond})
+	var n atomic.Int64
+	n.Store(1)
+	b := newBlockingWrite("a1")
+	serve(h, Spec{ID: "tab", Views: byteNumbers(&n, "a"), Write: b.write}, "")
+	<-b.entered
+	n.Store(2)
+	h.Changed([]string{"t"})
+	waitFor(t, "the frame in the slot", func() bool { return h.Stats().RendersByKey["a"] == 2 })
+	n.Store(3)
+	h.Changed([]string{"t"})
+	waitFor(t, "the deferred render", func() bool { return h.Stats().RendersDeferred == 1 })
+	h.Notify("tab", "k", "0")
+	h.NotifyAfter("tab", "a", "k", "1")
+	h.NotifyAfter("tab", "a", "other", "x")
+	h.NotifyAfter("tab", "a", "k", "2")
+	close(b.release)
+	waitFor(t, "the notices", func() bool { return slices.Contains(b.sent(), "k2") })
+	time.Sleep(20 * time.Millisecond)
+	if got, want := b.sent(), []string{"a1", "a2", "a3", "otherx", "k2"}; !slices.Equal(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+}
+
+// A notice still waiting when its stream ends goes with it: the stream
+// that opens with the ID next never sends it, and the hub keeps nothing.
+func TestNotifyAfterStreamEnds(t *testing.T) {
+	h := start(t, Options{Tick: 5 * time.Millisecond})
+	page := text("page", nil, func(context.Context, *sql.Tx) (string, error) { return "page", nil })
+	dialog := text("dialog", nil, func(context.Context, *sql.Tx) (string, error) { return "open", nil })
+	c := serve(h, Spec{ID: "tab", Views: []View{page}}, "")
+	waitFor(t, "the page", func() bool { return c.has(`<p id="page">page</p>`) })
+	h.NotifyAfter("tab", "dialog", "key", notice("the key"))
+	c.leave(t)
+	h.mu.Lock()
+	holding := len(h.holding)
+	h.mu.Unlock()
+	if holding != 0 {
+		t.Fatalf("the hub holds notices for %d streams", holding)
+	}
+	again := serve(h, Spec{ID: "tab", Views: []View{page, dialog}}, "")
+	waitFor(t, "the dialog", func() bool { return again.has(`<p id="dialog">open</p>`) })
+	time.Sleep(20 * time.Millisecond)
+	if again.has(`<p id="outcome">the key</p>`) {
+		t.Fatal("the next stream with the ID sent the notice")
 	}
 }

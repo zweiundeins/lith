@@ -276,18 +276,22 @@ func (h *Hub) waiting(v *view) bool {
 }
 
 // resume marks dirty the deferred views of the frames a pump took, so that
-// the next tick renders them as they are now.
+// the next tick renders them as they are now. A view stops being deferred
+// and becomes dirty under Hub.mu, so NotifyAfter sees it as one or the
+// other.
 func (h *Hub) resume(taken []offer) {
 	locked := false
 	for _, o := range taken {
-		if !o.w.v.deferred.CompareAndSwap(true, false) {
+		if !o.w.v.deferred.Load() {
 			continue
 		}
 		if !locked {
 			h.mu.Lock()
 			locked = true
 		}
-		h.mark(o.w.v)
+		if o.w.v.deferred.CompareAndSwap(true, false) {
+			h.mark(o.w.v)
+		}
 	}
 	if locked {
 		h.mu.Unlock()
@@ -323,6 +327,9 @@ func (h *Hub) publish(t *tick, starved bool) {
 			}
 			settle(v, t.seq)
 			continue
+		}
+		if v.awaited {
+			h.ripen(v, t.seq)
 		}
 		same := v.unchanged(f, t.sums[i])
 		if same && !v.owed {
@@ -418,11 +425,19 @@ func settle(v *view, seq uint64) {
 }
 
 // reowe makes the watches of frames a pump dropped as stale owe their
-// view's next frame, which may repeat the dropped one.
+// view's next frame, which may repeat the dropped one, and aims the
+// notices of NotifyAfter that followed them at that frame.
 func (h *Hub) reowe(stale []offer) {
 	h.mu.Lock()
 	for _, o := range stale {
 		o.w.owed, o.w.v.owed = true, true
+		s := o.w.s
+		s.mu.Lock()
+		queued := len(s.held) > 0 && h.rewait(s, o.w)
+		s.mu.Unlock()
+		if queued {
+			s.poke()
+		}
 	}
 	h.mu.Unlock()
 }

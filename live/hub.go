@@ -123,6 +123,10 @@ type Options struct {
 	// negative: Watch keeps none). Views wait for at most MaxStreams IDs
 	// at once.
 	PendingWatch time.Duration
+	// NoticeWait is how long a notice of Hub.NotifyAfter waits for the
+	// frame of its view (default 30s): one still waiting then is dropped,
+	// and never goes out.
+	NoticeWait time.Duration
 	// Stopping, if set, makes the events a stream sends when the hub stops,
 	// before its last event (sse.Reconnect, for a stream with
 	// Spec.Reconnect): a notice such as "Updating, back in a moment" for
@@ -317,6 +321,7 @@ type Hub struct {
 	maxStreams    int
 	maxPerClient  int // 0: no cap
 	pendingFor    time.Duration
+	noticeWait    time.Duration // Options.NoticeWait
 	stopping      func(Spec) [][]byte
 	build         string
 	buildPatch    []byte        // patches Options.BuildSignal to build
@@ -412,6 +417,7 @@ type view struct {
 	lagging   bool      // its last render failed, or no worker took it: its frame is still to come
 	joined    bool      // a stream started watching it during that tick, without a frame
 	owed      bool      // a watch lacks the newest frame (watch.owed)
+	awaited   bool      // a notice of NotifyAfter may wait for its next frame
 	due       time.Time // when Every renders it again
 
 	// The Render of a stream that replaced its ID's, for the next render;
@@ -502,6 +508,9 @@ func New(o Options) *Hub {
 	if o.PendingWatch == 0 {
 		o.PendingWatch = 10 * time.Second
 	}
+	if o.NoticeWait <= 0 {
+		o.NoticeWait = 30 * time.Second
+	}
 	if o.Heartbeat <= 0 {
 		o.Heartbeat = 20 * time.Second
 	}
@@ -542,6 +551,7 @@ func New(o Options) *Hub {
 		maxStreams:    o.MaxStreams,
 		maxPerClient:  max(0, o.MaxStreamsPerClient),
 		pendingFor:    o.PendingWatch,
+		noticeWait:    o.NoticeWait,
 		stopping:      o.Stopping,
 		build:         o.Build,
 		buildPatch:    buildPatch(o.BuildSignal, o.Build),
@@ -776,6 +786,11 @@ func (h *Hub) Unwatch(streamID, key string) bool {
 	s.mu.Lock()
 	w.gone, w.next = true, nil
 	s.watches = slices.Delete(s.watches, i, i+1)
+	for j, o := range s.held {
+		if o.waits && o.view == key {
+			s.held[j].after = 0 // waits for the view to be watched again
+		}
+	}
 	s.mu.Unlock()
 	h.mu.Unlock()
 	if marked {
@@ -950,8 +965,9 @@ func (h *Hub) watch(s *stream, def View) bool {
 	s.mu.Lock()
 	s.watches = append(s.watches, w)
 	w.next = f
+	queued := len(s.held) > 0 && h.rewait(s, w)
 	s.mu.Unlock()
-	if f != nil {
+	if f != nil || queued {
 		s.poke()
 	}
 	return marked

@@ -425,7 +425,11 @@ func (h *Hub) detach(s *stream, refused bool, spec []View) {
 	delete(h.holding, s)
 	if o := h.byID[s.id]; refused && s.id != "" && o != nil {
 		for _, n := range notes {
-			o.note(n)
+			if n.view == "" {
+				o.note(n)
+			} else if h.await(o, n) {
+				o.poke()
+			}
 		}
 	}
 	h.streams--
@@ -634,6 +638,9 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 				}
 				batch = append(batch, offer{w, w.next})
 				w.next, w.sent = nil, now
+			}
+			if len(stale) > 0 {
+				s.unqueue(stale)
 			}
 			notes, s.notes = s.notes, nil
 		}

@@ -321,12 +321,16 @@ any session that learns it push a notice with an ack it picks.
   250 ms and a paced stream's full window (up to `live.AckTimeout`, 10 s).
   It does not wait for a render the hub deferred because every stream
   watching the view still had a frame of it waiting
-  (`Stats.RendersDeferred`): the notice then goes before that frame. So
-  never Notify into a slot a view's frame creates (a dialog, a one-time
-  value such as a new API key): the value arrives before its slot and is
-  lost (20 of 50 runs under CPU load in one app). The view that renders
-  the slot carries the value: hold it briefly, keyed by stream and slot,
-  and let the render include it.
+  (`Stats.RendersDeferred`): the notice then goes before that frame, and
+  a notice into a slot a view's frame creates (a dialog, a one-time value
+  such as a new API key) arrived before its slot and was lost (20 of 50
+  runs under CPU load in one app). Send those with
+  `hub.NotifyAfter(streamID, viewKey, key, frame)`: it waits until the
+  stream has been given a frame of `viewKey` that holds the commits made
+  before the call, a deferred render's too, and goes in that write or a
+  later one. A failed render does not count. For a view the stream does
+  not watch yet, it waits for the Watch and the view's first frame. It is
+  dropped after `Options.NoticeWait` (30 s) and when its stream ends.
   One slot per key, last-wins, keeping the first one's place. Key notices
   as the page acks: a page that acks per op key (`$_ops[key]`, one op
   pending per key) uses the op key; a page that acks per op

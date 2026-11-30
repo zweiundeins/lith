@@ -319,13 +319,25 @@ func (h *Hub) Notify(streamID, key string, frame any) bool
 
 Notify sends a notice to the open stream with this ID: frame goes out once and the hub forgets it. It is written as a view's frame is, under key: through Spec.WriteTick or Spec.Write, or as \[]byte events. A notice tells the person what no command decided and no view can render from the database: the writer failed, a rate limit turned an action away. Put the op id of the action it answers in it, as the tab's view does for an outcome, so that the page's pending state ends.
 
-A notice waits for the renders pending for the stream's views when Notify is called, such as those of the commit just before it, and goes out after their frames, so a frame of that commit never overwrites it: in the same write as the frames of the tick it waited for, or in a later write when that tick brought the stream none. A render that no worker took holds it one tick more, once, and for as long as the hub finds no read connection for the render (Options.ReleaseAfter). A render that fails holds it no longer: the notice goes out without that view's frame, since the view renders again only when a commit touches its topics, which a database that fails may not see for a while. It can still come first when the stream lags so far that the view defers that render (Stats.RendersDeferred). With none pending, it goes with the stream's next write. Like a frame, it waits while the stream holds its frames back: up to 250 ms with Spec.Slow, and while a paced stream's window is full, up to AckTimeout.
+A notice waits for the renders pending for the stream's views when Notify is called, such as those of the commit just before it, and goes out after their frames, so a frame of that commit never overwrites it: in the same write as the frames of the tick it waited for, or in a later write when that tick brought the stream none. A render that no worker took holds it one tick more, once, and for as long as the hub finds no read connection for the render (Options.ReleaseAfter). A render that fails holds it no longer: the notice goes out without that view's frame, since the view renders again only when a commit touches its topics, which a database that fails may not see for a while. It can still come first when the stream lags so far that the view defers that render (Stats.RendersDeferred): NotifyAfter waits for that render too. With none pending, it goes with the stream's next write. Like a frame, it waits while the stream holds its frames back: up to 250 ms with Spec.Slow, and while a paced stream's window is full, up to AckTimeout.
 
 A stream keeps one notice per key: a Notify with the key of a notice that has not gone out yet replaces it, in its place, and the last one wins. Key notices as the page acks its ops. A page that acks per op key, with one op pending per key, gives each key's notices that key. A page that acks per op id keys each notice by the op id, or a later notice would drop an earlier op's, which then stays pending until the stream reconnects; MaxNotices bounds those keys. A stream keeps MaxNotices waiting at most: one with a new key beyond them drops the oldest, queued before held. Notify reports whether such a stream is open; when none is, it does nothing and keeps nothing, so an ID a client made up costs nothing.
 
 A notice is best effort: a stream that is not open, or ends before the notice goes out, never sends it, and a page that reconnects or reloads never sees it. A \[]byte notice still waiting when the hub stops goes out before the events of Options.Stopping. Render a notice into a region that one of the stream's views fills, such as the tab's outcome: that view's next frame replaces it.
 
 The streams' budget (sse.Budget) books view frames, not notices: up to MaxNotices waiting frames per stream that it does not see. Keep notices small, a message and an op id.
+
+#### func (*Hub) NotifyAfter {#Hub.NotifyAfter}
+
+```go
+func (h *Hub) NotifyAfter(streamID, viewKey, key string, frame any) bool
+```
+
+NotifyAfter is Notify for a notice that fills what a frame of the view with the key viewKey makes, such as a dialog the command opened or a value shown once, like a new API key: the notice waits until the stream has been given a frame of that view that holds the commits made before the call, and goes out in the same write as that frame or in a later one. Call it after the command's commit, as Notify.
+
+The frame it waits for comes from the view's next render when the view is dirty, or waits for its stream to take a frame (Stats.RendersDeferred, which Notify does not wait for), and from the render under way when the commit's Changed came before that render began. When no render of the view is pending, the stream has the view's newest frame, sent or about to be, and the notice goes with its next write, as Notify's. A render that repeats the frame the stream has counts as that frame; one that fails does not, and the notice waits for the next. A stream that does not watch the view yet keeps the notice until it watches it (Watch) and gets that frame. A view the commit did not touch has no render pending, so the notice goes with the stream's next write.
+
+A notice that waits longer than Options.NoticeWait is dropped, never sent. So is one still waiting when the stream ends, or when the hub stops: it would fill what no frame made. The stream keeps one notice per key, as with Notify: NotifyAfter with the key of one the stream has not sent replaces it, and a later Notify with its key takes its value and waits as it does. A notice waiting for a frame counts among MaxNotices. NotifyAfter reports whether a stream with the ID is open; when none is, it does nothing and keeps nothing.
 
 #### func (*Hub) Pace {#Hub.Pace}
 
@@ -462,6 +474,10 @@ type Options struct {
 	// negative: Watch keeps none). Views wait for at most MaxStreams IDs
 	// at once.
 	PendingWatch time.Duration
+	// NoticeWait is how long a notice of Hub.NotifyAfter waits for the
+	// frame of its view (default 30s): one still waiting then is dropped,
+	// and never goes out.
+	NoticeWait time.Duration
 	// Stopping, if set, makes the events a stream sends when the hub stops,
 	// before its last event (sse.Reconnect, for a stream with
 	// Spec.Reconnect): a notice such as "Updating, back in a moment" for
