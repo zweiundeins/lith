@@ -93,7 +93,7 @@ templ Stage(st TabState, p Payload) {
 					@choiceGroup("churn", "Churn", string(st.churn()), churnOptions)
 				</div>
 			</header>
-			<p class="outcome is-problem" role="alert" data-show="$_stream.problem" data-text="$_stream.problem"></p>
+			<p class="outcome is-problem" role="alert" data-text="$_stream.problem"></p>
 			@note(p)
 			<div class="sx-scroll" tabindex="0" role="region" aria-label="The payload table">
 				@table(p)

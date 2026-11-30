@@ -44,9 +44,9 @@ func (c Sign) Apply(tx *writer.Tx) error {
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return err
 	case !fits(name, MaxName):
-		state.Refuse(fmt.Sprintf("A name has 1 to %d characters.", MaxName), "name")
+		state.RefuseField("name", fmt.Sprintf("A name has 1 to %d characters.", MaxName))
 	case !fits(message, MaxMessage):
-		state.Refuse(fmt.Sprintf("A message has 1 to %d characters.", MaxMessage), "message")
+		state.RefuseField("message", fmt.Sprintf("A message has 1 to %d characters.", MaxMessage))
 	case err == nil && lastName == name && lastMessage == message:
 		state.Refuse("That is the newest entry already.")
 	default:

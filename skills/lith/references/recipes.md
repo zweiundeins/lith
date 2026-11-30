@@ -300,18 +300,20 @@ any session that learns it push a notice with an ack it picks.
     the place the person acted may be gone (feedback rule 4).
   - The words of an op's outcome ride with its ack. The command records
     what it did (the template's `TabState.Say`: "Signed. Thank you, Bea.")
-    or why it refused and the field the reason is about
-    (`TabState.Refuse(reason, "name")`) in the tab's row, and the tab's
-    view patches them with the ack (`{ack, refused, said, why, field}`).
-    The page writes them into live regions that are on it, empty, from the
-    start (Saved state and live regions): the form's outcome slot, or the
-    reason under the field, which the input names in `aria-describedby`
-    and which sets its `aria-invalid`. `patched` moves the focus to the
-    refused field only when it settles a pending op, so a reconnect that
-    brings the row again leaves the focus where it is. `act` clears the
-    last op's words, so the next ones are a change a screen reader
-    announces, the same words too. A later op replaces them; a reconnect
-    renders them as state.
+    or why it refused (`TabState.Refuse(reason)`, or
+    `TabState.RefuseField("name", reason)` for a reason about one field)
+    in the tab's row, and the tab's view patches them with the ack
+    (`{ack, refused, said, why, field}`). The page writes the outcome into
+    the form's slot, a live region on the page, empty, from the start
+    (Saved state and live regions), and a field's reason under the field:
+    a plain element, which the input names in `aria-describedby` and which
+    sets its `aria-invalid`. The focus moves to the field, which reads the
+    reason, so a live role on it would say it twice. `patched` moves the
+    focus only when it settles a pending op, so a reconnect that brings the
+    row again leaves the focus where it is. `act` clears the last op's
+    words, so the next ones are a change a screen reader announces, the
+    same words too. A later op replaces them; a reconnect renders them as
+    state.
   - A form posted with `contentType: 'form'` needs `novalidate` and its
     own checks in the expression: Datastar runs `checkValidity` after
     `started` and never sends `finished` when it fails.
@@ -942,9 +944,9 @@ toasts, an inline line stands in for one: `$_problem` under the form, with
 `role="alert"`. The template's guestbook keeps its form open, so a
 signature confirms in the form's outcome slot with the words `Sign` says
 (rule 1); a refusal of what was typed stands under its field, which gets
-the focus (rule 2), and one that names no field in the outcome slot. Each
-of these lines is a live region on the page, empty, whose text
-`data-text` writes, never one shown with `data-show`.
+the focus (rule 2), and one that names no field in the outcome slot. The
+outcome slot and the problem line are live regions on the page, empty,
+whose text `data-text` writes, never shown with `data-show`.
 
 An op that navigates loses its toast: the next document has a new tab and
 an empty row. The outcome travels in the next document's query

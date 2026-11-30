@@ -280,7 +280,7 @@ func Stage(b Board, n Numbers, people []Person, me string, now time.Time) templ.
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<p class=\"outcome is-problem\" role=\"alert\" style=\"display: none\" data-show=\"$_board.problem\" data-text=\"$_board.problem\"></p><p id=\"board-help\" class=\"bd__help\">Drag a card to another place, or focus it and press <kbd>Space</kbd>: the arrow keys choose a place, <kbd>Space</kbd> drops it there, <kbd>Esc</kbd> puts it back. On a touch screen, drag a card by its grip.</p><p class=\"visually-hidden\" aria-live=\"assertive\" data-text=\"$_board.say\"></p></div></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<p class=\"outcome is-problem\" role=\"alert\" data-text=\"$_board.problem\"></p><p id=\"board-help\" class=\"bd__help\">Drag a card to another place, or focus it and press <kbd>Space</kbd>: the arrow keys choose a place, <kbd>Space</kbd> drops it there, <kbd>Esc</kbd> puts it back. On a touch screen, drag a card by its grip.</p><p class=\"visually-hidden\" aria-live=\"assertive\" data-text=\"$_board.say\"></p></div></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

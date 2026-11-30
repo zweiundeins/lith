@@ -46,9 +46,10 @@ templ Guestbook(p Page) {
 
 // Content is what a refresh after a deploy renders afresh (web.refresh):
 // everything but the stream's element, the ops and the signals, which
-// stay outside it. Its live regions (each field's reason, the outcome and
-// the problem line) are on the page, empty, before any text: the tab's
-// view and the page write only their text (data-text).
+// stay outside it. Its live regions (the outcome and the problem line) are
+// on the page, empty, before any text, and the page writes only their text
+// (data-text). A field's reason has no live role: the field takes the
+// focus with it and reads it through aria-describedby.
 templ Content(list []guestbook.Entry, total int) {
 	<div id="content">
 		<h1>Guestbook</h1>
@@ -56,12 +57,12 @@ templ Content(list []guestbook.Entry, total int) {
 			<div class="field">
 				<label for={ fieldID("sign", "name") }>Name</label>
 				<input id={ fieldID("sign", "name") } data-bind="_name" maxlength={ strconv.Itoa(guestbook.MaxName) } required autocomplete="name" aria-describedby={ reasonID("sign", "name") } data-attr:aria-invalid={ invalid("sign", "name") } data-attr:readonly={ pending } data-preserve-attr="readonly aria-invalid"/>
-				<p id={ reasonID("sign", "name") } class="reason" role="status" data-text={ reason("sign", "name") }></p>
+				<p id={ reasonID("sign", "name") } class="reason" data-text={ reason("sign", "name") }></p>
 			</div>
 			<div class="field">
 				<label for={ fieldID("sign", "message") }>Message</label>
 				<textarea id={ fieldID("sign", "message") } data-bind="_message" maxlength={ strconv.Itoa(guestbook.MaxMessage) } required rows="3" aria-describedby={ reasonID("sign", "message") } data-attr:aria-invalid={ invalid("sign", "message") } data-attr:readonly={ pending } data-preserve-attr="readonly aria-invalid"></textarea>
-				<p id={ reasonID("sign", "message") } class="reason" role="status" data-text={ reason("sign", "message") }></p>
+				<p id={ reasonID("sign", "message") } class="reason" data-text={ reason("sign", "message") }></p>
 			</div>
 			<button type="submit" data-attr:aria-busy={ busy } data-preserve-attr="aria-busy">Sign</button>
 			<p id="outcome" role="status" data-text={ outcome("sign") } data-class:refused={ refused("sign") } data-preserve-attr="class"></p>

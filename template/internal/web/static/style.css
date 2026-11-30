@@ -100,8 +100,9 @@ button[aria-busy="true"] {
 	margin: 0;
 }
 
-/* An empty live region leaves the flow but stays in the accessibility
-   tree, so the text written into it later is announced. */
+/* An empty live region (and a field's empty reason) leaves the flow but
+   stays in the accessibility tree, so the text written into it later is
+   announced. */
 #update:empty,
 #outcome:empty,
 .reason:empty,

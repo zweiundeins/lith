@@ -185,7 +185,7 @@ func Stage(list []Entry, total int, now time.Time) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</div><p class=\"outcome is-problem\" role=\"alert\" data-show=\"$_guestbook.problem\" data-text=\"$_guestbook.problem\"></p></form>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</div><p class=\"outcome is-problem\" role=\"alert\" data-text=\"$_guestbook.problem\"></p></form>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

@@ -109,8 +109,9 @@ func TestOutcomes(t *testing.T) {
 
 // TestFieldRefusalMarkup checks the page's side of a refusal that names a
 // field: each field's input names its reason in aria-describedby and
-// takes aria-invalid from the op's field, and the reason, the outcome and
-// the problem line are live regions on the page, empty, whose text the
+// takes aria-invalid from the op's field; the reason has no live role,
+// since the focus moves to the field, which reads it; the outcome and the
+// problem line are live regions on the page, empty, whose text the
 // signals write, never shown with data-show.
 func TestFieldRefusalMarkup(t *testing.T) {
 	base := start(t)
@@ -125,10 +126,10 @@ func TestFieldRefusalMarkup(t *testing.T) {
 		`<label for="sign-name">Name</label>`,
 		`<input id="sign-name"`,
 		`aria-describedby="sign-name-reason" data-attr:aria-invalid="$_ops.sign.field === 'name' ? 'true' : false"`,
-		`<p id="sign-name-reason" class="reason" role="status" data-text="$_ops.sign.field === 'name' ? $_ops.sign.why : ''"></p>`,
+		`<p id="sign-name-reason" class="reason" data-text="$_ops.sign.field === 'name' ? $_ops.sign.why : ''"></p>`,
 		`<textarea id="sign-message"`,
 		`aria-describedby="sign-message-reason" data-attr:aria-invalid="$_ops.sign.field === 'message' ? 'true' : false"`,
-		`<p id="sign-message-reason" class="reason" role="status" data-text="$_ops.sign.field === 'message' ? $_ops.sign.why : ''"></p>`,
+		`<p id="sign-message-reason" class="reason" data-text="$_ops.sign.field === 'message' ? $_ops.sign.why : ''"></p>`,
 		`<p id="outcome" role="status" data-text="$_notice || $_ops.sign.said || ($_ops.sign.field ? '' : $_ops.sign.why)"`,
 		`<p class="problem" role="alert" data-text="$_problem"></p>`,
 		`document.getElementById(k + '-' + e.field)?.focus()`,

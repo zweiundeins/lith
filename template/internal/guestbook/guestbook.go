@@ -43,15 +43,15 @@ type TabState struct {
 // Accepted reports whether the tab's last signature added an entry.
 func (s TabState) Accepted() bool { return s.Op != "" && s.Refusal == "" }
 
-// Refuse records why the op changed nothing, in words the person reads.
-// field, when given, names the input the reason is about: the page shows
-// the reason under it and moves the focus there. Without one, the reason
-// stands in the form's outcome slot.
-func (s *TabState) Refuse(reason string, field ...string) {
-	s.Refusal, s.Said, s.Field = reason, "", ""
-	if len(field) > 0 {
-		s.Field = field[0]
-	}
+// Refuse records why the op changed nothing, in words the person reads:
+// the page shows the reason in the form's outcome slot.
+func (s *TabState) Refuse(reason string) { s.RefuseField("", reason) }
+
+// RefuseField is Refuse for a reason about one input, which field names
+// ("name", "message"): the page shows the reason under it and moves the
+// focus there. An empty field is Refuse.
+func (s *TabState) RefuseField(field, reason string) {
+	s.Refusal, s.Field, s.Said = reason, field, ""
 }
 
 // Say records what the op did, in words the person reads, for an op whose
