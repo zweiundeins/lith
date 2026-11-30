@@ -55,7 +55,7 @@ The document answers with `Cache-Control: no-store`: the tab id is this document
 
 A region of the page is rendered whole, from the database, every time it changes: the board renders all its lanes, a lane all its cards. Datastar's morph compares the new HTML with the page, element by element, matched by their ids, and changes only what differs: an element that did not change keeps its DOM node and its focus. So the server needs no diff, and the page needs no reducer that applies one.
 
-- Give every element that repeats or moves an id: `lane-2`, `card-17`. The morph matches elements by their ids, and without one it can take one card for another.
+- Give every element that repeats or moves an id: `lane-2`, `card-17`. The morph matches elements by their ids, and without one it can take one card for another: when a row leaves a list, the frame morphs the next row into its place, and the focus lands on the next row's button.
 - The same template renders the document and the stream's frames: `Board` and `Lane` serve the GET and the view alike.
 - A field someone types in does not belong in a region the stream morphs: the next frame would reset it. The add form sits outside the board, and its value lives in a signal (`data-bind="_title"`). An input that must sit in a morphed region gets `data-ignore-morph`.
 - Behaviour for many repeated elements goes on their container: the board handles every card's click in one expression on `#board`, reading the card from data attributes, so a frame carries no expression per card.
@@ -197,13 +197,19 @@ During a blue/green deploy, a command can commit in the old process while it dra
 
 A form whose action sends it with `contentType: 'form'` needs `novalidate`, with the expression checking the fields before it acts. Datastar 1.0.5 runs the browser's `checkValidity` on such a request after it has sent `started`, and when the check fails it ends the request without `finished`: the key would stay in flight for ever. The board's form sends a JSON payload instead, so the browser checks `required` and `maxlength` before the submit event, and no request starts.
 
+Enter in a field submits the form, and so runs its one `data-on:submit`, whichever action CSS shows. A form that offers two alternative actions, pay by card or by invoice, reads the choice in that one expression, or is two forms: otherwise Enter sends the hidden one.
+
 ## Long operations
 
 The pending state means "the server has taken my request", not "the work is done". A command that starts long work, an import, an export, a report, first records its acceptance in the tab's state, "Import started", which acks the op at once. The work then reports its progress through state a view renders, so it survives a reload, and its end is another outcome in the same place. With the acceptance recorded first, a reconnect never meets an op the server has taken without its ack, and while the request waits in the writer's queue, the page waits for its answer before it decides.
 
+A command that only wakes a job, "check the invoices now", acks a promise that the job will run. When the job would skip the work, because it is switched off or its start check failed, the command refuses with that reason, and the job writes its progress, or its failure, to a row the page renders next to the button.
+
 ## Several pending ops on one page
 
 The board keeps an op per key: the add form's, and each card's move. Each key is pending on its own, so a person can move two cards and add a third while all three wait. The entry of each key holds its own requests in flight and its own `recheck`: a request that hangs, a move the writer holds or a proxy keeps, holds back only its own key, and a lost add on the same page still ends on the next reconnect. One count for the page would keep every op pending as long as any request is open.
+
+A list whose rows each have buttons does the same: every row's button gets a key of its own, `remove-12`. Only that row turns busy, its refusal and its done line stand in the row rather than under the list, and a click on a second row while the first waits is an op of its own instead of one dropped as pending. A form that serves many rows with one set of fields may keep one key and a signal that names the row, which its refusal and done line read too.
 
 The tab's row keeps the newest op of each key and whether it was refused (`TabState.Ops`), and forgets the key with the oldest op beyond 16. The tab's view patches all of them, and a notice takes the key of its op (`notice:add`, `notice:card-17`), so a notice for one key never replaces another's. The move's key comes from the card's button, in the one handler on `#board`; the fade of a card whose move waits comes from `$_ops` in a stylesheet the page writes itself (`waitingCards`), outside the regions the stream morphs.
 
@@ -215,11 +221,13 @@ The tab's row keeps the newest op of each key and whether it was refused (`TabSt
 
 A file goes over plain `fetch`, not a Datastar action, and the rules stay. The tab and the op travel in the query string or in headers, since a body over `http.MaxBytesReader`'s limit cannot be parsed for them. The handler checks the file, too large or of the wrong type, and records the outcome with a command, as `Act` records a refusal, before it answers: the tab's view brings the ack and the reason.
 
-A plain `fetch` sends no `datastar-fetch` events, so the page does what `fetched` does by hand, in an expression on the file input's `change`. It checks the size first, sets the key's entry as `act` does and raises its in-flight count before the request; in `finally` it lowers the count, and when the count is 0 and `recheck` is set, it clears it and opens the stream once more if the op still waits:
+A plain `fetch` sends no `datastar-fetch` events, so the page does what `act` and `fetched` do by hand, in an expression on the file input's `change`. Like `act`, it does nothing while an op of the key is pending, and else clears `$_problem`, sets the op id and clears `refused` and `recheck`; whatever an app's own `act` adds, such as a check that the browser is online or the reset of a saved flag, the upload needs too. It checks the size, and raises the key's in-flight count before the request; in `finally` it lowers the count, and when the count is 0 and `recheck` is set, it clears it and opens the stream once more if the op still waits:
 
 ```js
 (async (file, op) => {
   const e = $_ops.upload
+  if (e.op && e.ack !== e.op) return
+  $_problem = ''
   if (file.size > 10 << 20) { $_problem = 'A file has 10 MB at most.'; return }
   e.op = op; e.refused = false; e.recheck = false; e.inflight = e.inflight + 1
   try {
@@ -284,17 +292,33 @@ Apply the rules in order; the first that fits decides.
 | 1 | The change shows where the person acted | nothing more: the re-render confirms it, and a toast would repeat it |
 | 2 | The person must fix something: a refusal, an input check | an inline error where they acted; never a toast, never a dialog |
 | 3 | Something holds until the person acts: a limit reached, a backup that is unhealthy | standing state, rendered from data while it lasts; never a toast, which goes away |
-| 4 | It happened where the person cannot see it: the place they acted is gone, the effect lands on another page, the item left the list, a long command was accepted and its progress follows from state | a toast |
+| 4 | It happened where the person cannot see it: the place they acted is gone, the effect lands on another page, the item left the list, a long command was accepted and its progress follows from state | a toast; for a row that left a list on a page that stays, one that names the item and the decision, or a done line, and the focus moves to the list |
 | 5 | An offer or a celebration | a toast with its one action; missing it must do no harm |
 | 6 | A notice, which the person did not cause: the writer failed, a rate limit, a restart | a toast at warning or error level, in the page's words, never a response's body |
 | 7 | Only the browser knows: no connection, a request that did not go through | a toast in the page's own words |
-| 8 | A question | a dialog, only to ask, never to report |
+| 8 | A question | a dialog, only to ask, never to report; one that takes input stays open until the ack and shows its refusal inside, under the field |
+
+Rule 1 is judged by what the person sees. On a phone, a re-render in place can be a screen away, so "where the person acted" is in view, where the focus is once the frame has landed. These do not count as showing the change: a form that keeps the values just typed, which looks the same as a save that failed; a modal or sheet that closes; a change in a column, section or page the person does not see; a row or card that disappears, also after a confirm dialog, which asked and did not report. A form that stays open confirms in a slot of its own, "Saved.", and so does a change the person cannot tell from the old value, a rotated token or a new QR code ("New link made. The old one no longer works."), and an op that may leave the view as it was, a second report. Whatever saves on its own press, a field or a switch, a file input that uploads at once, a one-click removal, a button whose state changes in place, shows its saved state with text for screen readers.
 
 The board follows them: a card that appears in its lane is rule 1, and nothing else is said; a refusal in `#outcome`, beside the form, is rule 2; "The connection is down" in `$_problem` is rule 7; a rate limit's or a failed write's notice is rule 6. The board has no toasts, so an inline line stands in for one: its notices take the outcome's place, and the page's own words go to `$_problem`, a line under the form with `role="alert"`, which screen readers announce as they would a toast. A page that has toasts shows both as toasts.
 
-How each reaches the page. Outcomes, rules 2, 4 and 5 after a command, are written to the tab's row by the command, and the tab's view renders them on the stream ([Commands](/docs/guides/commands#outcomes-notices-and-the-pages-own-words)). Notices, rule 6, are pushed on the open stream with `hub.Notify`, best effort. What only the browser knows, rule 7, the page says by itself. A status code never carries text for a person.
+How each reaches the page. Outcomes, rules 2, 4 and 5 after a command, are written to the tab's row by the command, and the tab's view renders them on the stream ([Commands](/docs/guides/commands#outcomes-notices-and-the-pages-own-words)). Notices, rule 6, are pushed on the open stream with `hub.Notify`, best effort. What only the browser knows, rule 7, the page says by itself. A status code never carries text for a person. The outcome's words come from the command: it knows the row's name and which of two answers it gave, and a fixed text per op key cannot tell "approved" from "declined".
 
 A toast for an outcome shows once per op. The tab's view renders the outcome's text with the op's ack, and the page shows the toast where it ends the pending state, in `patched` on `#ops`, which happens once, when it first sees that op's ack while the op is pending. It lives on `#ops` for the reason rule 4 gives: when the toast is needed, the place the person acted is often gone ([Where the op's ending lives](#where-the-ops-ending-lives)). A stream that reconnects renders the row again with the same ack, but the page has settled that op already, so no toast comes twice. After a reload, no op is pending: the row's outcome renders as state, in its region, and not as a toast.
+
+An op that navigates loses its toast: the next document has a new tab, and its row holds nothing. The outcome travels in the next document's query, `/pools?left=12`, which that document checks against the data before it says anything, or on a row of the person's. A return from another site, a payment page's return URL, works the same way: the query picks which outcome to show, and the data says what it is, never a fixed thanks.
+
+### Saved state and live regions
+
+A screen reader announces a change inside a live region it already knows. So a `role="status"` region is on the page, empty, before its text is written into it with `data-text`. A region shown with `data-show`, its text already inside, or one a frame inserts with its text, looks right in the markup and is often silent. While it is empty it stays out of the flow, not `display: none`, which would take it out of the accessibility tree.
+
+- A save that moves or removes its control, a card of questions that goes once answered, writes its saved text into a region outside the control.
+- `aria-checked` on a segmented choice is no saved state: the click set it before the save.
+- A native checkbox or select keeps its own `checked` or `value` through a morph, which changes only the attribute, so a refused, failed or dropped change shows as saved. A self-saving one gets an op key of its own, takes no click while its op waits, and sets the property back to the rendered value with every ack.
+
+### The focus after an action
+
+A frame that removes or hides the control with the focus, a row's button when the row leaves, a form that gives way to its outcome, a dialog's opener, leaves the focus on `<body>`: the keyboard and a screen reader start again at the top. Mark the region that stays, the list, the outcome or the row, and when the focused element is gone and the focus is on `<body>`, move it there; a person who clicked elsewhere keeps the focus where they put it. The region may be hidden for a moment, a tab panel while its label's count changes, so the move tries again on the next DOM changes, for a second or so. Rows need ids for this too ([Regions rendered whole](#regions-rendered-whole)).
 
 ## Reconnecting after a deploy
 

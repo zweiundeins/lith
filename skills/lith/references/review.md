@@ -14,7 +14,10 @@ pattern matches.
   side effects outside the database (files, mails, other services) run
   after the commit (`tx.AfterCommit`, or a job), so a command that fails
   loses nothing: a file deleted before a command that is then refused is
-  gone for good.
+  gone for good. A call whose answer the command records (a checkout URL)
+  may go first when what it creates does no harm if never recorded; a
+  destructive one (a payment method deleted at the provider) is recorded
+  first and runs after the commit.
 - `rg -n 'sql\.Open\(' --type go` outside lith: a second connection that
   writes to the database file (one kept for a factory reset or an import,
   say) takes the write lock beside the writer, and a transaction
@@ -96,7 +99,9 @@ pattern matches.
 ## Requests
 
 - GET handlers never write: no session rows, no events, no counters per hit.
-  Crawlers multiply them.
+  Crawlers multiply them. A view that must count as seen (the terms read,
+  news shown) is a command the page posts from a `data-init` once its
+  stream is open.
 - `rg -n 'http\.Error\(' --type go -g '!*_test.go'` in actions: a 4xx or
   5xx body with text for the person (a validation message, "too many
   requests", "restarting", `err.Error()`) never reaches them, since
@@ -111,13 +116,28 @@ pattern matches.
   (its notice, or the reconnect that decides, is on the way), or a message
   worded from a status, is where the stream should have told it. Otherwise only `retries-failed` and a reconnected stream without
   the op's ack end it on the page, never a timer.
+- `rg -n 'Status(InternalServerError|BadGateway|ServiceUnavailable|GatewayTimeout)\b' --type go -g '!*_test.go'`:
+  the op tracking leaves an op that ends on a 5xx to its notice, so every
+  5xx an action answers, before its command too (a session that cannot be
+  read, a provider that is down), sends one first. A 503 because the hub
+  stopped is covered by `Stopping`. The hits are a map (documents,
+  webhooks and APIs answer 5xx without a notice), not a list of findings.
 - `rg -n 'aria-busy' -g '*.css'`: every action shows its pending state,
   not only to screen readers, and only after about 200 ms
   (`transition-delay` or `animation-delay` on the `aria-busy` style), so an
   op acked within a tick does not flicker. Work that may run longer than a
   few seconds (an import, an export, a bulk change, a call to another
   service) reports progress from rows a view renders, how far and of how
-  much, not a spinner: its command acks the acceptance at once.
+  much, not a spinner: its command acks the acceptance at once. A command
+  that only wakes a job refuses, with the reason, when the job would not
+  run. ``rg -U -o --no-filename '<[a-z][a-z0-9-]*\b[^<>]*aria-busy' -g '*.templ' -g '*.go' | rg -o '^<[a-z][a-z0-9-]*' | sort | uniq -c``
+  counts the kinds of element the templates mark busy: each (a select, a
+  checkbox, a file input, a custom element) needs its own style, and on a
+  custom element's host the style reaches the visible control
+  (`::part(trigger)`). An action started from a dialog that closes shows
+  its pending state on the control that stays. A bound `aria-busy` needs
+  `data-preserve-attr="aria-busy"` in a region a frame morphs, and a test
+  holds a real op to see it: `data-attr` puts back a value set by hand.
 - `rg -n '\b(alert|confirm)\(|showModal\(|<dialog|\b(show|open)(Alert|Modal|Dialog)\w*\(|(^|[^.\w])notify\(' -g '*.go' -g '*.templ' -g '*.js'`:
   a dialog that reports ("Saved", "Something went wrong"): `alert()`, a
   `confirm()` that only reports, a `<dialog>` with `showModal()`, and the
@@ -133,18 +153,36 @@ pattern matches.
   feedback to give, rule 1). A form that keeps its values, a panel that
   closes or an item that disappears says nothing. A heuristic: look at each
   action whose only answer is one of these, a map for reading the
-  action handlers rather than a list of findings.
+  action handlers rather than a list of findings. A confirm dialog before
+  a removal asked; the removal still says it is done. A change the person
+  cannot tell from the old value (a rotated token), or an op that may leave
+  the view as it was, confirms in a slot of its own.
+- ``rg -n -U 'role="status"[^>]*data-show|data-show[^>]*role="status"' -g '*.templ' -g '*.go'``:
+  a status region shown with its text is often silent to a screen reader.
+  The region is on the page, empty, and the text is written into it
+  (recipes.md, Saved state and live regions). A region a frame inserts
+  with its text inside is the same mistake, which no pattern finds.
+- An e2e test of each action whose frame removes or replaces its control
+  asserts that `document.activeElement` is not `<body>` and lies inside the
+  region that shows the outcome, and that the outcome's text is inside the
+  viewport at phone width (its `getBoundingClientRect()` within
+  `innerHeight`). A re-render a screen away is not "where the person
+  acted" (recipes.md, The focus after a frame).
 - `rg -n 'strconv\.(Atoi|ParseInt|ParseFloat)\(' --type go -g '!*_test.go'`:
   bad input a person can type is a refusal at the field (rule 2), never a
   400 or a 500. Range, format and order are checked before anything is
-  written, and an empty number field means "not set", not 0. The hits
-  are a map for reading the handlers, not a list of findings.
+  written, and an empty number field means "not set", not 0; where a
+  number is required, the refusal says it is missing, not out of range.
+  The hits are a map for reading the handlers, not a list of findings.
 - `rg -n 'http\.Redirect\(' --type go -g '!*_test.go'`: a failure never
   looks like success. No redirect or 204 on the success path after a write
   that failed, and no plain-text or English error body for a person.
-  Deleting what the page shows leaves the page, for its list, with an
-  outcome that says it is done, never on a "not found". The hits are a
-  map, not a list of findings.
+  Deleting what the page is about, or ending the person's own access to it
+  (leaving a group, withdrawing a request, stepping down from a role),
+  leaves the page, for its list, with an outcome that says it is done,
+  never on a "not found". A row removed from a list on a page that stays
+  gets a toast naming it, or a done line, and the focus moves to the list.
+  The hits are a map, not a list of findings.
 - `rg -n 'multipart\.NewWriter|url\.Values\{' --type go -g '*_test.go'`:
   a handler test sends the body the browser sends: Datastar's signals as
   JSON, or a form in the encoding the page really uses. A test in another
@@ -220,6 +258,10 @@ pattern matches.
   the definition the first watcher gave, so everyone else on the route gets
   that person's data. In a shared database the key carries the person
   (`pages:<space>:person:<id>`), never the route alone.
+- A view whose access check fails while the page is open (a role taken
+  away, a membership ended) renders what a reload would render for that
+  person, as standing state, never the empty model of a page that still
+  looks like theirs.
 - Every view names its topics, and every command touches the topics it
   changes. A command that touches nothing leaves pages stale; a view that
   listens to `all` re-renders on every commit, and so does one on a level

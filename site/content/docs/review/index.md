@@ -66,7 +66,7 @@ rg -n 'http\.(Get|Post)|smtp\.|\.Send\(' --type go
 
 ### A side effect before the commit
 
-A file deleted, a mail sent or another service called before the command that could fail is not undone when the command fails: the person loses the file, or gets a mail about a change that never happened. Side effects outside the database run after the commit, in `tx.AfterCommit` or a job.
+A file deleted, a mail sent or another service called before the command that could fail is not undone when the command fails: the person loses the file, or gets a mail about a change that never happened. Side effects outside the database run after the commit, in `tx.AfterCommit` or a job. A call whose answer the command records, such as a checkout URL from a payment provider, may go before the command when what it creates does no harm if it is never recorded; a destructive one, a payment method deleted at the provider, is recorded first and runs after the commit.
 
 ```sh
 rg -n 'os\.(Remove|RemoveAll|Rename|WriteFile)\(' --type go -g '!*_test.go'
@@ -147,7 +147,7 @@ A rebuild runs a projector's handlers over every event into copies of the tables
 
 ### A GET that writes
 
-A GET handler writes nothing: no session row, no event, no counter per hit. Crawlers multiply every write a GET makes. Sessions start as a cookie, and a row appears with the first command that needs one.
+A GET handler writes nothing: no session row, no event, no counter per hit. Crawlers multiply every write a GET makes. Sessions start as a cookie, and a row appears with the first command that needs one. A view that must count as seen, the terms read or a piece of news shown, is a command the page posts from a `data-init` once its stream is open: a crawler that runs no JavaScript records nothing.
 
 ### A message in a status's body
 
@@ -160,13 +160,27 @@ rg -n "\['error'|argsRaw\??\.status" -g '*.go' -g '*.templ' -g '*.js'
 
 A document's own error page (a 404 for a board that does not exist) is fine: the person reads that page itself.
 
+### A 5xx without a notice
+
+The op tracking leaves an op that ends on a 5xx to the notice that comes with it, so every 5xx an action answers sends a notice first, also one that comes before the command: a session that cannot be read, a provider that is down. Without it the op waits until the stream reconnects. A 503 because the hub stopped is covered by `Stopping`. The hits are a map, not a list of findings: documents, webhooks and APIs answer 5xx without a notice, and rightly.
+
+```sh
+rg -n 'Status(InternalServerError|BadGateway|ServiceUnavailable|GatewayTimeout)\b' --type go -g '!*_test.go'
+```
+
 
 ### A pending state that does not show, or only spins
 
-Every action is pending from the click until its op id comes back, and the page shows it: an indicator on what the person acted on, not only `aria-busy` for screen readers. It appears about 200 ms after the click, through a `transition-delay` or `animation-delay` on the `aria-busy` style, so an op acked within a tick shows nothing. Work that may run longer than a few seconds, an import, an export, a bulk change or a call to another service, reports progress instead of a spinner: its command records the acceptance, which acks the op at once, the job records how far it got in rows, and a view renders them, how far and of how much, until the job's outcome arrives.
+Every action is pending from the click until its op id comes back, and the page shows it: an indicator on what the person acted on, not only `aria-busy` for screen readers. It appears about 200 ms after the click, through a `transition-delay` or `animation-delay` on the `aria-busy` style, so an op acked within a tick shows nothing. Work that may run longer than a few seconds, an import, an export, a bulk change or a call to another service, reports progress instead of a spinner: its command records the acceptance, which acks the op at once, the job records how far it got in rows, and a view renders them, how far and of how much, until the job's outcome arrives. A command that only wakes a job refuses, with the reason, when the job would not run, switched off or failing its start check: its ack promises a run.
 
 ```sh
 rg -n 'aria-busy' -g '*.css'
+```
+
+Each kind of element the templates mark busy needs a style of its own: a select, a checkbox, a file input and a custom element do not look like a button. On a custom element's host the style has to reach the control the person sees (`::part(trigger)`). The second command counts the kinds. An action started from a dialog that closes shows its pending state on the control that stays. A bound `aria-busy` in a region a frame morphs needs `data-preserve-attr="aria-busy"`, and a test that wants to see it holds a real op: `data-attr` puts back a value set by hand.
+
+```sh
+rg -U -o --no-filename '<[a-z][a-z0-9-]*\b[^<>]*aria-busy' -g '*.templ' -g '*.go' | rg -o '^<[a-z][a-z0-9-]*' | sort | uniq -c
 ```
 
 ### A dialog that reports
@@ -187,15 +201,27 @@ rg -n -i 'toast.{0,60}(saved|added|updated|created|deleted|moved)' -g '*.go' -g 
 
 ### A write the person cannot see
 
-Every command that writes names how the person sees its result: a re-render in place, an outcome, or a navigation. These do not count as showing it: a form that keeps the values just typed, which looks the same as a save that failed; a modal or sheet that closes; a change in a column, section or page the person does not see; a row or card that disappears without saying why. A form that stays open confirms in a slot of its own ("Saved."); a field or switch that saves by itself shows its saved state, with text for screen readers. The pattern is a heuristic: its hits are a map for reading the action handlers, not a list of findings; look at each action whose only answer is one of these.
+Every command that writes names how the person sees its result: a re-render in place, an outcome, or a navigation. These do not count as showing it: a form that keeps the values just typed, which looks the same as a save that failed; a modal or sheet that closes; a change in a column, section or page the person does not see; a row or card that disappears, also after a confirm dialog, which asked and did not report. A form that stays open confirms in a slot of its own ("Saved."), and so does a change the person cannot tell from the old value, a rotated token, or an op that may leave the view as it was, a second report. A field or switch that saves by itself, a file input that uploads at once and a one-click removal show their saved state, with text for screen readers. The pattern is a heuristic: its hits are a map for reading the action handlers, not a list of findings; look at each action whose only answer is one of these.
 
 ```sh
 rg -n -i '(modal|dialog|sheet|drawer|panel).{0,40}(close|hide)|open\s*=\s*false|\.remove\(\)' -g '*.go' -g '*.templ' -g '*.js'
 ```
 
+### A status region shown with its text
+
+A `role="status"` region that appears with `data-show`, its text already in it, looks right in the markup and is often silent: a screen reader announces a change inside a live region it already knows. The region is on the page, empty, and the text is written into it with `data-text`; hidden out of the flow while empty, not with `display: none`. A region a frame inserts with its text inside is the same mistake, which no pattern finds ([Pages: which feedback to give](/docs/guides/pages#saved-state-and-live-regions)).
+
+```sh
+rg -n -U 'role="status"[^>]*data-show|data-show[^>]*role="status"' -g '*.templ' -g '*.go'
+```
+
+### The focus and the outcome after an action
+
+An action whose frame removes or replaces its control leaves the focus on `<body>`, and on a phone its re-render in place can be a screen away. An e2e test of each such action asserts that `document.activeElement` is not `<body>` and lies inside the region that shows the outcome, and that the outcome's text is inside the viewport at phone width: its `getBoundingClientRect()` within `innerHeight` ([Pages: the focus after an action](/docs/guides/pages#the-focus-after-an-action)).
+
 ### Bad input that ends in a 500
 
-Bad input a person can type is a refusal at the field, never a 400 or a 500: a number out of range, a date in the wrong order, a malformed value. The handler or the command checks range, format and order before anything is written, and an empty number field means "not set", not 0. Its hits are a map, not a list of findings: look at each parse whose error becomes a status.
+Bad input a person can type is a refusal at the field, never a 400 or a 500: a number out of range, a date in the wrong order, a malformed value. The handler or the command checks range, format and order before anything is written, and an empty number field means "not set", not 0; where a number is required, the refusal says it is missing, not that it is out of range. Its hits are a map, not a list of findings: look at each parse whose error becomes a status.
 
 ```sh
 rg -n 'strconv\.(Atoi|ParseInt|ParseFloat)\(' --type go -g '!*_test.go'
@@ -203,7 +229,7 @@ rg -n 'strconv\.(Atoi|ParseInt|ParseFloat)\(' --type go -g '!*_test.go'
 
 ### A failure that looks like success
 
-A write that failed never answers like one that worked: no redirect or 204 on the success path, and no plain-text or English error body for a person. Deleting what the page shows leaves the page, for its list, with an outcome that says it is done, never on a "not found". The hits are a map, not a list of findings.
+A write that failed never answers like one that worked: no redirect or 204 on the success path, and no plain-text or English error body for a person. Deleting what the page is about, or ending the person's own access to it (leaving a group, withdrawing a request, stepping down from a role), leaves the page, for its list, with an outcome that says it is done, never on a "not found". A row removed from a list on a page that stays gets a toast that names it, or a done line, and the focus moves to the list. The hits are a map, not a list of findings.
 
 ```sh
 rg -n 'http\.Redirect\(' --type go -g '!*_test.go'
@@ -324,6 +350,10 @@ rg -n 'map\[string\]\*?[tT]ab' --type go
 ### A view key that leaves out what Render filters by
 
 Does every view key contain everything its `Render` filters by? Views with the same key are one view, rendered by the definition its first watcher gave. A list filtered by the person under a key of the route alone renders the first person's list for everyone who opens the route after them, titles they may not read included. In a database that people share, the key carries the person, the route and the filters ([Views in a shared database, per person](/docs/guides/views#views-in-a-shared-database-per-person)).
+
+### A view that renders lost access as an empty page
+
+A person whose role is taken away or whose membership ends while the page is open sees what a reload would show them: the page for someone without access, as standing state. A view whose access check fails and renders its empty model instead leaves a page that still looks like theirs, with nothing in it and buttons that only refuse.
 
 ### Commands and views that disagree on topics
 

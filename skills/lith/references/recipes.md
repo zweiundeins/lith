@@ -236,6 +236,11 @@ any session that learns it push a notice with an ack it picks.
   The page tracks ops in one pattern (the board example's `expr.go`):
   - Op keys: what the person acted on, `add` for a form, `card-17` for a
     card's button. `$_ops[key]` = `{op, ack, refused, inflight, recheck}`.
+    A list whose rows have buttons gives each row its key (`remove-12`):
+    only that row turns busy, its refusal and done line stand in the row,
+    and a click on a second row is an op of its own, not one dropped as
+    pending. One form that serves many rows may keep one key and a signal
+    that names the row, which its refusal and done line read too.
     The tab's row keeps each key's newest op and whether it was refused
     (`TabState.Ops`, pruned to 16 keys); the tab view patches
     `{"_ops": {...}, "_synced": true}` (an empty map, never null, which
@@ -296,12 +301,17 @@ any session that learns it push a notice with an ack it picks.
   - A form posted with `contentType: 'form'` needs `novalidate` and its
     own checks in the expression: Datastar runs `checkValidity` after
     `started` and never sends `finished` when it fails.
+  - Enter in a field submits the form's one `data-on:submit`, whichever
+    action CSS shows: a form with two alternative actions (pay by card or
+    by invoice) reads the choice in that one expression, or is two forms.
   - Every check a person can fail is a refusal in `Apply` (or a `Validate`
     run inside `Act`); a bare 400 leaves the person only "That did not
     work".
   A command that runs long (an import) first records its acceptance in the
   tab's row ("Import started"), which acks the op at once, and reports
-  progress from state; pending means "taken", not "done".
+  progress from state; pending means "taken", not "done". A command that
+  only wakes a job refuses, with the reason, when the job would not run
+  (switched off, its start check failed): its ack promises a run.
   Bare statuses for machines: a body that does not parse or an id no page
   holds gets 400 (a bug or an attack), a 503 when the writer is closed (the
   hub stopped first, `Stopping` told the tab).
@@ -309,6 +319,14 @@ any session that learns it push a notice with an ack it picks.
   stream's views when it is called (the commit just before it), and goes
   after their frames in the same write; it waits behind a Slow stream's
   250 ms and a paced stream's full window (up to `live.AckTimeout`, 10 s).
+  It does not wait for a render the hub deferred because every stream
+  watching the view still had a frame of it waiting
+  (`Stats.RendersDeferred`): the notice then goes before that frame. So
+  never Notify into a slot a view's frame creates (a dialog, a one-time
+  value such as a new API key): the value arrives before its slot and is
+  lost (20 of 50 runs under CPU load in one app). The view that renders
+  the slot carries the value: hold it briefly, keyed by stream and slot,
+  and let the render include it.
   One slot per key, last-wins, keeping the first one's place. Key notices
   as the page acks: a page that acks per op key (`$_ops[key]`, one op
   pending per key) uses the op key; a page that acks per op
@@ -329,28 +347,6 @@ any session that learns it push a notice with an ack it picks.
   plus a notice). A limit intended use can reach is a product rule: a
   command that counts and refuses, a quota ("You have used this month's 20
   scans").
-
-### Uploads
-
-A file goes over plain `fetch`, and the rules hold:
-
-- The tab and the op travel in the query string or in headers: a body over
-  `http.MaxBytesReader`'s limit cannot be parsed for them.
-- The handler checks the file (too large, wrong type) and records the
-  outcome with a command, as `Act` records a refusal, before it answers;
-  the tab's view brings the ack and the reason.
-- A plain `fetch` sends no `datastar-fetch` events: the page's expression
-  sets the key's entry as `act` does and raises its `inflight` before the
-  request, ends the op itself on a 4xx other than 409 and 429, sets `recheck` when
-  the `fetch` rejects, and in `finally` lowers `inflight` and, at 0 with
-  `recheck` set, reopens the stream if the op still waits (pages.md,
-  Uploads).
-- Check the size in the page first. A handler that answers "too large"
-  before reading the body makes Go close the connection after about 256 KB
-  unread, and Chrome often rejects the `fetch` with
-  `ERR_CONNECTION_RESET` though the outcome was recorded: treat a rejection
-  as a lost answer (the stream or the reopen decides), not as "the
-  connection is down" while the stream is fine.
 - `w.DoValue(ctx, fn)` is `Do` for a function that returns a value, such as
   a new row's id: `id, err := w.DoValue(ctx, func(tx *writer.Tx) (int64,
   error) {…})`. It returns the value once the batch has committed, and the
@@ -368,7 +364,15 @@ A file goes over plain `fetch`, and the rules hold:
   `writer.Once(opID, cmd)`. Only successes are recorded; a refusal runs again
   and refuses again.
 - Mail, HTTP calls and anything slow go in `tx.AfterCommit` or outside the
-  writer. A command never waits for the network.
+  writer. A command never waits for the network. A call whose answer the
+  command records (a checkout URL from a payment provider) may go before
+  it when what it creates does no harm if never recorded; a destructive
+  one (a payment method deleted at the provider) is recorded first and
+  runs after the commit.
+- A command whose effect the view reads from another database (written
+  here, carried over by a relay) is acked before the relay has run, so
+  the view still shows the old value. The view reads back from the
+  database the command wrote, or the op acks once the relay has run.
 
 A retry that must get the first answer, a refusal included, goes through
 `writer.OnceResult`. A refusal is a `*writer.Refusal`: its changes are undone
@@ -412,6 +416,30 @@ rebase or reload, refused): `ApplyResult` returns it, the handler calls
 `Validate`, then `w.DoValue(ctx, cmd.ApplyResult)`, and maps the byte to a
 status (204, 409, 422) or sends it as the body. No person reads it, so SKILL.md's
 rule 5 holds: the refusal's message still comes on the stream from the tab's row.
+
+### Uploads
+
+A file goes over plain `fetch`, and the rules hold:
+
+- The tab and the op travel in the query string or in headers: a body over
+  `http.MaxBytesReader`'s limit cannot be parsed for them.
+- The handler checks the file (too large, wrong type) and records the
+  outcome with a command, as `Act` records a refusal, before it answers;
+  the tab's view brings the ack and the reason.
+- A plain `fetch` sends no `datastar-fetch` events: the page's expression
+  does all that `act` does (nothing while an op of the key is pending;
+  else clear `$_problem`, set the op id, clear `refused` and `recheck`),
+  and all that the app's own `act` adds (an offline check, the reset of a
+  saved flag). It raises `inflight` before the request, ends the op
+  itself on a 4xx other than 409 and 429, sets `recheck` when the `fetch`
+  rejects, and in `finally` lowers `inflight` and, at 0 with `recheck`
+  set, reopens the stream if the op still waits (pages.md, Uploads).
+- Check the size in the page first. A handler that answers "too large"
+  before reading the body makes Go close the connection after about 256 KB
+  unread, and Chrome often rejects the `fetch` with
+  `ERR_CONNECTION_RESET` though the outcome was recorded: treat a rejection
+  as a lost answer (the stream or the reopen decides), not as "the
+  connection is down" while the stream is fine.
 
 ## In-process listeners
 
@@ -844,32 +872,48 @@ action at most); progress (work outside a request); a dialog (confirm,
 prompt, choose). The first rule that fits decides:
 
 1. The change shows where the person acted: nothing more. No toast that
-   repeats the re-render. These do not count as showing it: a form that
-   keeps the values just typed (it looks the same as a save that failed),
-   a modal or sheet that closes, a change in a column, section or page the
-   person does not see, a row or card that disappears without saying why.
-   A form that stays open confirms in a slot of its own ("Saved."); else
-   rule 4. A field or switch that saves by itself shows its saved state,
-   with text for screen readers, not only an outline that fades.
+   repeats the re-render. "Where they acted" is in view, where the focus
+   is after the frame: on a phone, a re-render in place can be a screen
+   away. These do not count as showing it: a form that keeps the values
+   just typed (it looks the same as a save that failed), a modal or sheet
+   that closes, a change in a column, section or page the person does not
+   see, a row or card that disappears, also after a confirm dialog (the
+   dialog asked, it did not report), a change the person cannot tell from
+   the old value (a rotated token, a new QR code), an op that may leave
+   the view as it was (a second report). A form that stays open, and each
+   of the last two, confirms in a slot of its own ("Saved.", "New link
+   made. The old one no longer works."); else rule 4. Whatever saves on
+   its own press (a field or switch, a file input that uploads at once, a
+   one-click removal, a button whose state changes in place) shows its
+   saved state with text for screen readers, not only an outline that
+   fades.
 2. The person must fix something (a refusal, an input check): inline,
    where they acted. Never a toast, never a dialog.
 3. Something holds until they act (a limit reached, a backup unhealthy):
    standing state from data. Never a toast.
 4. It happened where they cannot see it (the place they acted is gone,
    another page, the item left the list, a long command accepted with
-   progress from state): a toast.
+   progress from state): a toast. A row that leaves a list on a page that
+   stays (a handled worklist item, a removed passkey) gets a toast naming
+   the item and the decision, or a done line, and the focus moves to the
+   list (The focus after a frame, below).
 5. An offer or a celebration: a toast with its one action; missing it does
    no harm.
 6. A notice, not caused by them (writer failure, rate limit, restart): a
    toast at warning or error level, in the page's words, never a body.
 7. Only the browser knows (no connection, "That did not go through"): a
    toast in the page's own words.
-8. A dialog only to ask, never to report.
+8. A dialog only to ask, never to report. A dialog that takes input (a
+   date, a reason) stays open until the op's ack and shows its refusal
+   inside, under the field; what was typed stays to fix.
 
 Delivery: outcomes (2, 4, 5) are written to the tab's row by the command
 and rendered by the tab's view; notices (6) go on the open stream with
 `hub.Notify`, best effort; rule 7 the page says itself; a status code
-never carries text for a person. A toast for an outcome shows once per op:
+never carries text for a person. The outcome's words come from the
+command, which knows the row's name and which of two answers it gave: a
+fixed text per op key cannot tell "approved" from "declined". A toast for
+an outcome shows once per op:
 the tab's view renders the outcome's text with the ack, and the page shows
 the toast in `patched` on the stable `#ops`, when it first sees that op's
 ack while the op is pending; the place the person acted may be gone by
@@ -879,6 +923,45 @@ card added is rule 1, the refusal in `#outcome` rule 2, "The connection is
 down" rule 7, a rate limit's or failed write's notice rule 6. Without
 toasts, an inline line stands in for one: `$_problem` under the form, with
 `role="alert"`.
+
+An op that navigates loses its toast: the next document has a new tab and
+an empty row. The outcome travels in the next document's query
+(`/pools?left=12`), which that document checks against the data before it
+says anything, or on a row of the person's. A return from another site (a
+payment page's return URL) works the same way: the query picks which
+outcome to show, the data says what it is, never a fixed thanks.
+
+### Saved state and live regions
+
+- A `role="status"` region is on the page, empty, before its text is
+  written into it (`data-text`). One shown with `data-show`, or inserted
+  by a frame with its text inside, looks right in the markup and is often
+  silent. Hide an empty one out of the flow, not with `display: none`,
+  which takes it out of the accessibility tree.
+- A save that moves or removes its control (a card of questions that goes
+  once answered) writes its saved text into a region outside the control.
+  `aria-checked` on a segmented choice is no saved state: the click set it
+  before the save.
+- A native checkbox or select keeps its own `checked` or `value` through
+  a morph, which changes only the attribute: a refused, failed or dropped
+  change shows as saved. A self-saving one gets an op key of its own,
+  takes no click while its op waits, and sets the property back to the
+  rendered value with every ack.
+
+### The focus after a frame
+
+A frame that removes or hides the control with the focus (a row's button
+when the row leaves, a form that gives way to its outcome, a dialog's
+opener) leaves the focus on `<body>`: keyboard and screen reader start
+again at the top. Mark the region that stays (the list, the outcome, the
+row) and move the focus there when the focused element is gone and the
+focus is on `<body>`; a person who clicked elsewhere keeps their focus.
+The region may be hidden for a moment (a tab panel while its count
+changes), so the move tries again on the next DOM changes, for a second
+or so. Rows of a list
+that can lose rows carry ids: without one the frame morphs the next row
+into the removed row's place, and the focus lands on the next row's
+button.
 
 ## A per-tab view that navigates
 
