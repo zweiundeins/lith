@@ -4,8 +4,8 @@ Until 1.0, a minor release may change the API; its entry says what to change in 
 
 ## Unreleased
 
-- Docs: "Which feedback to give" says what does not count as showing a change (a form that keeps its values, a modal that closes, a change out of sight, an item that disappears without a word), and the review checklist gains five checks with their searches: a write the person cannot see, bad input that ends in a 500, a failure that looks like success, a handler test in another encoding, and a side effect before the commit. From Libretto's browser reviews of 28 November.
-- Docs: the feedback rules, the pages guide and both review checklists cover rows that leave a list, confirm dialogs, unreadable changes, live regions, native controls, the focus after a frame, op keys per row, outcomes across a navigation, 5xx without a notice and lost access, with four new checks; a notice can come before a deferred render, so a value for a slot a view creates goes through that view; recipes.md's Uploads no longer swallows the rest of "A command". From Kafi-Roulette's review of 179 actions and Libretto's `Notify` finding.
+- Docs: "Which feedback to give" says what does not count as showing a change (a form that keeps its values, a modal that closes, a change out of sight, an item that disappears without a word), and the review checklist gains five checks with their searches: a write the person cannot see, bad input that ends in a 500, a failure that looks like success, a handler test in another encoding, and a side effect before the commit.
+- Docs: the feedback rules, the pages guide and both review checklists cover rows that leave a list, confirm dialogs, unreadable changes, live regions, native controls, the focus after a frame, op keys per row, outcomes across a navigation, 5xx without a notice and lost access, with four new checks; a notice can come before a deferred render, so a value for a slot a view creates goes through that view; recipes.md's Uploads no longer swallows the rest of "A command".
 
 ## v0.5.11 (2026-11-24)
 

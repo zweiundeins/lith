@@ -872,21 +872,24 @@ action at most); progress (work outside a request); a dialog (confirm,
 prompt, choose). The first rule that fits decides:
 
 1. The change shows where the person acted: nothing more. No toast that
-   repeats the re-render. "Where they acted" is in view, where the focus
-   is after the frame: on a phone, a re-render in place can be a screen
-   away. These do not count as showing it: a form that keeps the values
-   just typed (it looks the same as a save that failed), a modal or sheet
-   that closes, a change in a column, section or page the person does not
-   see, a row or card that disappears, also after a confirm dialog (the
-   dialog asked, it did not report), a change the person cannot tell from
-   the old value (a rotated token, a new QR code), an op that may leave
-   the view as it was (a second report). A form that stays open, and each
-   of the last two, confirms in a slot of its own ("Saved.", "New link
-   made. The old one no longer works."); else rule 4. Whatever saves on
-   its own press (a field or switch, a file input that uploads at once, a
-   one-click removal, a button whose state changes in place) shows its
-   saved state with text for screen readers, not only an outline that
-   fades.
+   repeats the re-render. "Where they acted" means in view, where the
+   focus is after the frame: on a phone, a re-render in place can be a
+   screen away. These do not show it:
+   - a form that keeps the values just typed (it looks like a failed save);
+   - a modal or sheet that closes;
+   - a change in a column, section or page the person does not see;
+   - a row or card that disappears, also after a confirm dialog, which
+     asked and did not report;
+   - a change the person cannot tell from the old value (a rotated token,
+     a new QR code), or an op that may leave the view as it was (a second
+     report).
+
+   A form that stays open, and the last two cases, confirm in a slot of
+   their own ("Saved.", "New link made. The old one no longer works.");
+   the others take rule 4. Whatever saves on its own press (a field or
+   switch, a file input that uploads at once, a one-click removal, a
+   button whose state changes in place) shows its saved state with text
+   for screen readers, not only an outline that fades.
 2. The person must fix something (a refusal, an input check): inline,
    where they acted. Never a toast, never a dialog.
 3. Something holds until they act (a limit reached, a backup unhealthy):
