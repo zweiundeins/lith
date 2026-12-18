@@ -1,6 +1,6 @@
 module github.com/zweiundeins/lith/site/internal/docs/example/backup
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/prometheus/client_golang v1.25.0
@@ -55,7 +55,7 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.62.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
 
 replace (

@@ -1,11 +1,11 @@
 module github.com/zweiundeins/lith
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/andybalholm/brotli v1.3.0
-	github.com/klauspost/compress v1.20.4
-	modernc.org/sqlite v1.62.0
+	github.com/klauspost/compress v1.20.5
+	modernc.org/sqlite v1.64.0
 )
 
 require (

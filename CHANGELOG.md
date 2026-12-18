@@ -2,6 +2,11 @@
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
+## Unreleased
+
+- Set `go 1.27.5` in go.mod, for six vulnerabilities in the standard library fixed in Go 1.27.5 (GO-2026-7037, -7038, -7039, -7049, -7051, -7052). Three of them let a request use too much memory or CPU in an app that parses forms, multipart bodies or JSON, which lith's handlers and `edge.Upload` do. An app builds with Go 1.27.5 or later, and apps made by `lith-new` start on it.
+- Dependencies: modernc.org/sqlite v1.64.0, klauspost/compress v1.20.5, templ v0.3.1118 (views generated again), air v1.67.5, task v3.55.0.
+
 ## v0.5.12 (2026-11-30)
 
 - `live`: `Hub.NotifyAfter(streamID, viewKey, key, frame)` holds a notice until the stream has been sent a frame of `viewKey` that holds the commits made before the call, deferred renders included, and sends it in that write. A notice that fills a slot a view creates (a dialog, a one-time value such as a new API key) can no longer arrive before its slot, as it can with `Notify`. `Options.NoticeWait` (30 s) drops a notice that waits longer; `Notify` is unchanged.
