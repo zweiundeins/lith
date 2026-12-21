@@ -222,7 +222,7 @@ WantedBy=timers.target
 
 ## Moving a replica to another endpoint
 
-Stop the app, copy the bucket, change the env file, start the app, and then check the running process's environment (`/proc/<pid>/environ`), not the file. A unit started by a socket (`<app>.socket`) starts again on the first waiting connection: stop the socket with the service, or edit the env file before stopping. On 16 November 2026 trips' socket restarted it between the stop and the edit, with the old endpoint, and that process replicated to the old bucket all night; the first start on the new endpoint found the replica hundreds of segments behind, with the local segments already removed, and refused to start (`open ltx file … no such file`). `Attach` now finds such a gap itself, logs a warning and starts from a full image.
+Stop the app, copy the bucket, change the env file, start the app, and then check the running process's environment (`/proc/<pid>/environ`), not the file. A unit started by a socket (`<app>.socket`) starts again on the first waiting connection: stop the socket with the service, or edit the env file before stopping. Otherwise the old process goes on replicating to the old bucket, and the next start finds the new one hundreds of segments behind, with the local segments already removed. `Attach` then logs a warning and starts from a full image; the writes in between stay in the old bucket alone.
 
 ## Restoring to a moment
 
@@ -240,7 +240,7 @@ An upload of 5 MiB or more goes to S3 in parts, and one that is cut off, such as
 
 ## Versioned and locked buckets
 
-A key that can write the replica can also delete it. A versioned bucket keeps what a delete removed as an old version, and Object Lock in compliance mode keeps each version for its retention period whatever any key asks. The `backup` module needs nothing for either: Litestream uploads, lists and deletes current objects as on a plain bucket, and its deletes become delete markers. Libretto ran the module's S3 tests against Infomaniak's native S3 (Ceph RGW, `s3.gva2.infomaniak.cloud`) on 16 November 2026, and they passed on each of these buckets:
+A key that can write the replica can also delete it. A versioned bucket keeps what a delete removed as an old version, and Object Lock in compliance mode keeps each version for its retention period whatever any key asks. The `backup` module needs nothing for either: Litestream uploads, lists and deletes current objects as on a plain bucket, and its deletes become delete markers. The module's S3 tests ran against Infomaniak's native S3 (Ceph RGW, `s3.gva2.infomaniak.cloud`) on 16 November 2026 and passed on each of these buckets:
 
 - a plain bucket;
 - versioning with lifecycle rules: old versions expire after 30 days, expired delete markers go, unfinished multipart uploads are aborted after 7 days;

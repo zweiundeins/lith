@@ -30,6 +30,8 @@ Stop in this order: drain HTTP and the writer, so every accepted write is in the
 
 Litestream opens the database with modernc.org/sqlite, so the application must use it too: two SQLite copies in one process break each other's locks. Only one process may replicate a database at a time. Pruning relies on it: with one replicating process the positions in a replica only grow, so the pruning of a replica not attached is safe beside an Attach of it. A second writer, or a prefix and name reused for another database, resets the positions, and then any pruning is unsafe, attached or not.
 
+To swap a database for another file, such as a restored one, stop it and leave its Litestream directory (MetaPath) in place: Attach then uploads a full image, and the replica keeps its older history. A directory moved aside and put back later can hold positions the replica has since given to the other file. Attach compares the newest file the two share and, when it differs, logs a warning and uploads a full image too; so it does for a directory the replica no longer leads up to, as after a purge. One case passes unnoticed: a purged or replaced replica whose new history ends exactly where the directory's files begin.
+
 An upload of 5 MiB or more to S3 goes up in parts, and one cut off (a snapshot that detach cancels, a crash) can leave its parts in the bucket, unlisted as objects. The Manager aborts the upload of a snapshot cut off by detach, shutdown or Config.SnapshotTimeout, best effort, before the name can be attached again, and PurgeReplica aborts every one under the name before it deletes, so an erasure leaves nothing. A provider that does not implement ListMultipartUploads gets none aborted, logged once. As a backstop, give the bucket a lifecycle rule that aborts incomplete multipart uploads after a day where the provider supports one.
 
 ## Constants
@@ -244,7 +246,9 @@ Call detach once, before the application closes the database and after its write
 
 When the newest snapshot is older than the snapshot interval, Attach writes one in the background after the first sync, bounded by Config.SnapshotTimeout, so that a database attached only between maintenance passes still gets snapshots, and its WAL segments a floor to be pruned at. detach cancels it and waits for it to stop before the final sync, on S3 with the abort of the upload it cut off (10 s at most); a database detached before its snapshot is done gets one on its next Attach.
 
-Litestream v0.5.18 keeps the encoder of the last LTX file it wrote for each attached database, about 155 KiB of Go heap, more while that file is a whole large database, until a fix upstream: count it against GOMEMLIMIT where hundreds of databases are attached.
+Before the first sync Attach compares the newest local WAL segment the replica holds with the replica's copy, a listing and a read of 16 bytes, and starts from a full image, with a warning, when they differ (see the package doc).
+
+Litestream v0.5.21 keeps the encoder of the last LTX file it wrote for each attached database, about 155 KiB of Go heap, more while that file is a whole large database, until a fix upstream: count it against GOMEMLIMIT where hundreds of databases are attached.
 
 #### func (*Manager) Collector {#Manager.Collector}
 
@@ -300,7 +304,7 @@ Restore writes the latest state of the replica under name to out, which must not
 func (m *Manager) RestoreAt(ctx context.Context, name, out string, at time.Time) error
 ```
 
-RestoreAt writes the replica under name as of at (zero for the latest) to out, which must not exist yet. Any moment inside the retention window is reachable, not only snapshots. A time before the oldest retained point gives ErrNothingToRestore; check it against RestoreWindow for a clearer message.
+RestoreAt writes the replica under name as of at (zero for the latest) to out, which must not exist yet. Any moment inside the retention window is reachable, not only snapshots. A time before the oldest retained point gives ErrNothingToRestore; check it against RestoreWindow for a clearer message. When out then takes a database's place, leave the Litestream directory there (see the package doc).
 
 #### func (*Manager) RestoreIfMissing {#Manager.RestoreIfMissing}
 
@@ -308,7 +312,7 @@ RestoreAt writes the replica under name as of at (zero for the latest) to out, w
 func (m *Manager) RestoreIfMissing(ctx context.Context, name, dbPath string) error
 ```
 
-RestoreIfMissing restores the replica under name to dbPath when no file is there: a first boot on a fresh disk, or recovery after losing one. It does nothing when the Manager is disabled, the file exists, or nothing was ever replicated under name. A restore that fails quick\_check is removed again. Like every restore, it first removes a -wal or -shm file left beside the missing database, which SQLite would otherwise replay into the restored file.
+RestoreIfMissing restores the replica under name to dbPath when no file is there: a first boot on a fresh disk, or recovery after losing one. It does nothing when the Manager is disabled, the file exists, or nothing was ever replicated under name. A restore that fails quick\_check is removed again. Like every restore, it first removes a -wal or -shm file left beside the missing database, which SQLite would otherwise replay into the restored file. Leave the Litestream directory (MetaPath) in place: the next Attach uploads the restored file as a full image.
 
 #### func (*Manager) RestoreTimeline {#Manager.RestoreTimeline}
 

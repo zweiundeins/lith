@@ -8,6 +8,14 @@ order: 9
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
+## Unreleased
+
+- `live`, `sse`: a stream that a newer one with its ID replaces ends its response cleanly. When the replacement came right after a write, the connection was cut, which a page with `retry: 'error'` takes for an error: it opened its stream again and replaced the newer one in turn.
+- `backup`: `Attach` compares the local Litestream directory with the replica and, when they hold different histories or segments between them are missing, logs a warning and starts from a full image. A directory put back beside its database after another had run in its place damaged the replica without an error, and a replica left behind (another endpoint, a purge) kept the app from starting. It costs two small requests per `Attach`.
+- `backup`: `RestoreAt` takes a target inside a second on S3. It refused some with "non-contiguous ltx files" though nothing was missing.
+- `backup`: a start on a replica whose oldest segments the retention removed logs that as information, not as Litestream's warning "historical continuity abandoned", when a snapshot covers them.
+- Dependencies: Litestream v0.5.21 in `backup`, klauspost/compress v1.21.0. With neither `Region` nor `Endpoint` set, Litestream now takes `AWS_REGION` or the profile's region before it asks the bucket: check it in an app whose environment names another region.
+
 ## v0.5.13 (2026-12-18)
 
 - Set `go 1.27.5` in go.mod, for six vulnerabilities in the standard library fixed in Go 1.27.5 (GO-2026-7037, -7038, -7039, -7049, -7051, -7052). Three of them let a request use too much memory or CPU in an app that parses forms, multipart bodies or JSON, which lith's handlers and `edge.Upload` do. An app builds with Go 1.27.5 or later, and apps made by `lith-new` start on it.
