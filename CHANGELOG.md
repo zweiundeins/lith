@@ -2,7 +2,7 @@
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
-## Unreleased
+## v0.5.14 (2026-12-21)
 
 - `live`, `sse`: a stream that a newer one with its ID replaces ends its response cleanly. When the replacement came right after a write, the connection was cut, which a page with `retry: 'error'` takes for an error: it opened its stream again and replaced the newer one in turn.
 - `backup`: `Attach` compares the local Litestream directory with the replica and, when they hold different histories or segments between them are missing, logs a warning and starts from a full image. A directory put back beside its database after another had run in its place damaged the replica without an error, and a replica left behind (another endpoint, a purge) kept the app from starting. It costs two small requests per `Attach`.
