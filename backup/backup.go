@@ -80,6 +80,16 @@
 // second writer, or a prefix and name reused for another database, resets
 // the positions, and then any pruning is unsafe, attached or not.
 //
+// To swap a database for another file, such as a restored one, stop it and
+// leave its Litestream directory (MetaPath) in place: Attach then uploads a
+// full image, and the replica keeps its older history. A directory moved
+// aside and put back later can hold positions the replica has since given
+// to the other file. Attach compares the newest file the two share and, when
+// it differs, logs a warning and uploads a full image too; so it does for a
+// directory the replica no longer leads up to, as after a purge. One case
+// passes unnoticed: a purged or replaced replica whose new history ends
+// exactly where the directory's files begin.
+//
 // An upload of 5 MiB or more to S3 goes up in parts, and one cut off (a
 // snapshot that detach cancels, a crash) can leave its parts in the bucket,
 // unlisted as objects. The Manager aborts the upload of a snapshot cut off
@@ -406,7 +416,8 @@ func MetaPath(dbPath string) string {
 // replicated under name. A restore that fails quick_check is removed again.
 // Like every restore, it first removes a -wal or -shm file left beside the
 // missing database, which SQLite would otherwise replay into the restored
-// file.
+// file. Leave the Litestream directory (MetaPath) in place: the next Attach
+// uploads the restored file as a full image.
 func (m *Manager) RestoreIfMissing(ctx context.Context, name, dbPath string) error {
 	if !m.enabled {
 		return nil
@@ -440,7 +451,8 @@ func (m *Manager) Restore(ctx context.Context, name, out string) error {
 // out, which must not exist yet. Any moment inside the retention window is
 // reachable, not only snapshots. A time before the oldest retained point
 // gives ErrNothingToRestore; check it against RestoreWindow for a clearer
-// message.
+// message. When out then takes a database's place, leave the Litestream
+// directory there (see the package doc).
 func (m *Manager) RestoreAt(ctx context.Context, name, out string, at time.Time) error {
 	if !m.enabled {
 		return ErrDisabled
@@ -587,6 +599,11 @@ func (m *Manager) RestoreTimeline(ctx context.Context, name string) (Timeline, e
 // sync, on S3 with the abort of the upload it cut off (10 s at most); a
 // database detached before its snapshot is done gets one on its next Attach.
 //
+// Before the first sync Attach compares the newest local WAL segment the
+// replica holds with the replica's copy, a listing and a read of 16 bytes,
+// and starts from a full image, with a warning, when they differ (see the
+// package doc).
+//
 // Litestream v0.5.21 keeps the encoder of the last LTX file it wrote for
 // each attached database, about 155 KiB of Go heap, more while that file
 // is a whole large database, until a fix upstream: count it against
@@ -623,6 +640,9 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 	db.Replica = litestream.NewReplicaWithClient(db, client)
 	if m.tuneDB != nil {
 		m.tuneDB(db)
+	}
+	if err := m.resetForeignState(ctx, name, db); err != nil {
+		return nil, fmt.Errorf("backup: attach %s: compare the local files with the replica: %w", name, err)
 	}
 	if err := db.Open(); err != nil {
 		return nil, fmt.Errorf("backup: attach %s: %w", name, err)
