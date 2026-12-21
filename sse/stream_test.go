@@ -634,6 +634,34 @@ func TestShutdownLetsWriteUnderWayFinish(t *testing.T) {
 	}
 }
 
+// A write that its client took in full leaves no deadline behind when the
+// request's context ends before the write returns: the response must still
+// be able to end.
+func TestContextEndAfterWriteLeavesNoDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	w := newRecorder()
+	s, err := Open(w, request(ctx, ""), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.stall(true)
+	done := make(chan error, 1)
+	go func() { done <- s.Write(Comment("x")) }()
+	<-w.blocked
+	s.mu.Lock() // the write cannot return before the deadline is set
+	cancel()
+	w.stall(false)
+	_ = s.rc.SetWriteDeadline(time.Now()) // as abort does
+	s.mu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the write returned %v", err)
+	}
+	s.Close()
+	if d := w.writeDeadline(); !d.IsZero() {
+		t.Fatalf("a write deadline is left behind: %v", d)
+	}
+}
+
 // A stream whose request is already over fails to open.
 func TestOpenAfterContextEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())

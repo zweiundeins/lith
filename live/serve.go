@@ -223,7 +223,9 @@ const slowEvery = 250 * time.Millisecond
 // ErrClientFull: the status is for the page's retry, and the page tells
 // the person in its own words. A failed write ends the stream with its
 // error. When the hub stops, the stream sends the events of
-// Options.Stopping, then sse.Reconnect with Spec.Reconnect.
+// Options.Stopping, then sse.Reconnect with Spec.Reconnect. A stream that a
+// newer one with its ID replaces ends its response cleanly and without
+// Reconnect, so that the page does not open it again.
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec Spec) error {
 	for _, v := range spec.Views {
 		check(v)
@@ -251,10 +253,9 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec Spec) error {
 	h.mu.Unlock()
 
 	ctx, cancelCause := context.WithCancelCause(r.Context())
-	cancel := func() { cancelCause(nil) }
-	defer cancel()
+	defer cancelCause(nil)
 	defer context.AfterFunc(h.done, func() { cancelCause(shutdown.ErrShutdown) })()
-	s := &stream{seq: seq, id: spec.ID, client: spec.Client, write: spec.Write, writeTick: spec.WriteTick, cancel: cancel, wake: make(chan struct{}, 1), upgrade: -1}
+	s := &stream{seq: seq, id: spec.ID, client: spec.Client, write: spec.Write, writeTick: spec.WriteTick, replaced: func() { cancelCause(shutdown.ErrReplaced) }, wake: make(chan struct{}, 1), upgrade: -1}
 	if spec.Reconnect != "" {
 		s.upgrade = h.upgradeAfter(spec.ID)
 	}
@@ -300,6 +301,9 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec Spec) error {
 	defer h.detach(s, false, nil)
 	err = h.pump(ctx, s, st, lead, tail)
 	stopped, here := h.done.Err() != nil, r.Context().Err() == nil
+	if errors.Is(context.Cause(ctx), shutdown.ErrReplaced) {
+		here = false // the page has a newer stream, which gets the last events
+	}
 	if stopped && here {
 		last = append(last, h.unsent(s)...)
 		if h.stopping != nil {
@@ -360,11 +364,11 @@ func (h *Hub) attach(s *stream, views []View) <-chan struct{} {
 		old := h.byID[s.id]
 		if old != nil && old.seq > s.seq {
 			h.mu.Unlock()
-			s.cancel()
+			s.replaced()
 			return published
 		}
 		if old != nil {
-			old.cancel()
+			old.replaced()
 		}
 		h.byID[s.id] = s
 	}

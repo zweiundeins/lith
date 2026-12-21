@@ -50,7 +50,8 @@ import (
 type Options struct {
 	// WriteTimeout bounds each write to the client (default 10s). A
 	// client that does not take a write in time loses its stream. When the
-	// hub stops, a write under way and the end frame wait 250 ms at most.
+	// hub stops or a newer stream replaces this one, a write under way and
+	// the end frame wait 250 ms at most.
 	WriteTimeout time.Duration
 	// Compress, if set, is a semaphore shared by streams: its capacity
 	// bounds how many compress at once. A slot is held only while
@@ -113,7 +114,7 @@ type encoder interface {
 // Stream is one open event stream. Its methods are not safe for
 // concurrent use, except that the stream may end (its request context
 // ends) at any time: a write in progress then fails at once, or within
-// 250 ms when the hub stops.
+// 250 ms when the hub stops or replaces the stream.
 type Stream struct {
 	w        http.ResponseWriter
 	rc       *http.ResponseController
@@ -457,15 +458,15 @@ func (s *Stream) compress(events [][]byte) error {
 func (s *Stream) Close() error { return s.CloseWith() }
 
 // CloseWith is Close that sends events in the stream's last frame. It
-// sends them also when the stream shuts down (the hub stops), as live
-// does with Reconnect.
+// sends them also when the server ends the stream (the hub stops or
+// replaces it), as live does with Reconnect when the hub stops.
 func (s *Stream) CloseWith(events ...[]byte) error {
 	if s.stop == nil {
 		return nil
 	}
 	var err error
 	clean := false
-	if s.err == nil && (s.ctx.Err() == nil || s.shuttingDown()) {
+	if s.err == nil && (s.ctx.Err() == nil || s.byServer()) {
 		s.mu.Lock()
 		s.closing = true
 		s.mu.Unlock()
@@ -520,9 +521,9 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 	return err
 }
 
-// endTimeout bounds the end frame of a stream the hub stops. A client that
-// still reads takes it at once; one that has stopped would hold up the
-// shutdown, and loses its stream instead, which retry 'error' reopens.
+// endTimeout bounds the last writes of a stream the server ends. A client
+// that still reads takes them at once; one that has stopped would hold up the
+// handler, and loses its stream instead, which retry 'error' reopens.
 const endTimeout = 250 * time.Millisecond
 
 // send writes chunks to the client and flushes them under a write
@@ -530,7 +531,7 @@ const endTimeout = 250 * time.Millisecond
 // deadline passes, even while nothing is being written.
 func (s *Stream) send(chunks ...[]byte) error {
 	timeout := s.opt.WriteTimeout
-	if s.shuttingDown() {
+	if s.byServer() {
 		timeout = min(timeout, endTimeout)
 	}
 	due := time.Now().Add(timeout)
@@ -554,13 +555,13 @@ func (s *Stream) send(chunks ...[]byte) error {
 }
 
 // start sets the deadline of a write that begins. Once the request's
-// context has ended it refuses, unless the stream shuts down: a write that
-// passed its own check before the hub stopped goes out, within endTimeout,
-// and so does the end frame that follows it.
+// context has ended it refuses, unless the server ends the stream: a write
+// that passed its own check before that goes out, within endTimeout, and so
+// does the end frame that follows it.
 func (s *Stream) start(due time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil && !s.shuttingDown() {
+	if s.ctx.Err() != nil && !s.byServer() {
 		return context.Cause(s.ctx)
 	}
 	if err := s.deadline(due); err != nil {
@@ -570,9 +571,11 @@ func (s *Stream) start(due time.Time) error {
 	return nil
 }
 
-// finish ends a write that failed with err, or else clears its deadline.
-// A write that the end of the request's context overtook fails even so,
-// unless the stream shuts down: its client is still there.
+// finish ends a write that failed with err, or else clears its deadline,
+// also one that abort has set: net/http writes the end of the response after
+// the handler returns, and a deadline left behind would cut it. A write that
+// the end of the request's context overtook fails even so, unless the server
+// ends the stream: its client is still there.
 func (s *Stream) finish(err error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -580,10 +583,11 @@ func (s *Stream) finish(err error) error {
 	if err != nil {
 		return err
 	}
-	if s.ctx.Err() != nil && !s.shuttingDown() {
+	err = s.deadline(time.Time{})
+	if s.ctx.Err() != nil && !s.byServer() {
 		return context.Cause(s.ctx)
 	}
-	return s.deadline(time.Time{})
+	return err
 }
 
 // why names the cause of a failed write: the client took no bytes until
@@ -610,7 +614,7 @@ func (s *Stream) deadline(t time.Time) error {
 }
 
 // abort runs when the request's context ends: a write under way fails at
-// once, except while the stream shuts down: then it has endTimeout to
+// once, except when the server ends the stream: then it has endTimeout to
 // finish, as the end frame has. It leaves an idle response alone, so that
 // the response can still end cleanly. Once Close has returned, the handler
 // may have returned too, and the response is no longer ours.
@@ -620,7 +624,7 @@ func (s *Stream) abort() {
 	if s.closed || !s.writing {
 		return
 	}
-	if s.shuttingDown() {
+	if s.byServer() {
 		// A deadline already past resets an HTTP/2 stream at once, even
 		// one whose client has read the whole write.
 		if due := time.Now().Add(endTimeout); due.Before(s.due) {
@@ -631,17 +635,15 @@ func (s *Stream) abort() {
 	_ = s.rc.SetWriteDeadline(time.Now())
 }
 
-// shuttingDown reports whether the request's context ended because the
-// hub stops (shutdown.ErrShutdown), while the client is still there.
-func (s *Stream) shuttingDown() bool {
-	return errors.Is(context.Cause(s.ctx), shutdown.ErrShutdown)
-}
+// byServer reports whether the request's context ended because the hub
+// stops or replaces the stream, while the client is still there.
+func (s *Stream) byServer() bool { return shutdown.ByServer(s.ctx) }
 
 // ended is the error of a write that the end of the request's context
-// refused before it began. It breaks the stream, unless the stream shuts
-// down: Close still ends that one cleanly.
+// refused before it began. It breaks the stream, unless the server ends it:
+// Close still ends that one cleanly.
 func (s *Stream) ended() error {
-	if s.shuttingDown() {
+	if s.byServer() {
 		return context.Cause(s.ctx)
 	}
 	return s.fail(context.Cause(s.ctx))
