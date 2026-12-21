@@ -373,7 +373,8 @@ The namespaces Datastar v1 knows besides HTML.
 type Options struct {
 	// WriteTimeout bounds each write to the client (default 10s). A
 	// client that does not take a write in time loses its stream. When the
-	// hub stops, a write under way and the end frame wait 250 ms at most.
+	// hub stops or a newer stream replaces this one, a write under way and
+	// the end frame wait 250 ms at most.
 	WriteTimeout time.Duration
 	// Compress, if set, is a semaphore shared by streams: its capacity
 	// bounds how many compress at once. A slot is held only while
@@ -443,7 +444,7 @@ type Stream struct {
 }
 ```
 
-Stream is one open event stream. Its methods are not safe for concurrent use, except that the stream may end (its request context ends) at any time: a write in progress then fails at once, or within 250 ms when the hub stops.
+Stream is one open event stream. Its methods are not safe for concurrent use, except that the stream may end (its request context ends) at any time: a write in progress then fails at once, or within 250 ms when the hub stops or replaces the stream.
 
 #### func Open {#Open}
 
@@ -475,7 +476,7 @@ Close ends the compressed stream cleanly when it is still healthy and releases t
 func (s *Stream) CloseWith(events ...[]byte) error
 ```
 
-CloseWith is Close that sends events in the stream's last frame. It sends them also when the stream shuts down (the hub stops), as live does with Reconnect.
+CloseWith is Close that sends events in the stream's last frame. It sends them also when the server ends the stream (the hub stops or replaces it), as live does with Reconnect when the hub stops.
 
 #### func (*Stream) Encoding {#Stream.Encoding}
 

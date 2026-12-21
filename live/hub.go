@@ -444,7 +444,7 @@ type stream struct {
 	client    string // Spec.Client
 	write     func(*sse.Stream, string, any) error
 	writeTick func(*sse.Stream, []Frame) error
-	cancel    context.CancelFunc
+	replaced  func() // ends the stream for a newer one with its ID
 	wake      chan struct{}
 	offers    []offer       // its new frames while publish hands them out; the hub's loop alone uses it
 	lagging   bool          // publish found a view of it lagging; the hub's loop alone uses it

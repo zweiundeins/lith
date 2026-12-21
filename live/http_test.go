@@ -387,3 +387,136 @@ func TestShutdownWithRealClients(t *testing.T) {
 		})
 	}
 }
+
+// lateFlush holds the write of a stream's first frame between its flush and
+// Serve's next step until Serve sets a write deadline: the client has the
+// frame, and to Serve the write is still under way.
+type lateFlush struct {
+	http.ResponseWriter
+	flushes  int
+	deadline chan struct{}
+}
+
+func (w *lateFlush) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *lateFlush) FlushError() error {
+	if w.flushes++; w.flushes != 2 { // the first one sends the headers
+		return http.NewResponseController(w.ResponseWriter).Flush()
+	}
+	select {
+	case <-w.deadline: // the write's own, set before it began
+	default:
+	}
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	<-w.deadline
+	return err
+}
+
+func (w *lateFlush) SetWriteDeadline(t time.Time) error {
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(t)
+	select {
+	case w.deadline <- struct{}{}:
+	default:
+	}
+	return err
+}
+
+// A stream replaced while a write is under way, whose client has read all
+// of it, still ends its response and its compressed stream cleanly. A cut
+// one is an error to the page, whose retry 'error' would replace the newer
+// stream in turn.
+func TestReplacedDuringWriteEndsCleanly(t *testing.T) {
+	for _, p := range protocols {
+		for _, enc := range []string{"identity", sse.Zstd} {
+			t.Run(p.name+" "+enc, func(t *testing.T) {
+				h := start(t, Options{Tick: 5 * time.Millisecond})
+				v := text("v", nil, func(context.Context, *sql.Tx) (string, error) { return "v", nil })
+				spec := Spec{ID: "tab", Views: []View{v}, Reconnect: "stream"}
+				result := make(chan error, 1)
+				srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/a" {
+						result <- h.Serve(&lateFlush{ResponseWriter: w, deadline: make(chan struct{}, 1)}, r, spec)
+						return
+					}
+					h.Serve(w, r, spec)
+				}))
+				if p.h2 {
+					srv.EnableHTTP2 = true
+					srv.StartTLS()
+				} else {
+					srv.Start()
+				}
+				t.Cleanup(srv.Close)
+				first := firstFrame(t, srv, "/a", enc)
+				defer first.Close()
+				second := firstFrame(t, srv, "/b", enc)
+				defer second.Close()
+				rest, err := io.ReadAll(first)
+				if err != nil || strings.Contains(string(rest), "data-init") {
+					t.Errorf("the replaced stream ended with %q, %v", rest, err)
+				}
+				if err := <-result; err != nil {
+					t.Errorf("Serve returned %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A replaced stream whose client stopped reading does not wait for its
+// write timeout.
+func TestReplacedStalledStreamEndsSoon(t *testing.T) {
+	for _, p := range protocols {
+		t.Run(p.name, func(t *testing.T) {
+			var n atomic.Int64
+			h := start(t, Options{Tick: 5 * time.Millisecond, SSE: sse.Options{WriteTimeout: time.Minute}})
+			srv, results := realServer(t, h, p.h2, Spec{ID: "tab", Views: []View{bigView(&n)}})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			get(t, ctx, srv, "/stalled", p.h2)
+			time.Sleep(100 * time.Millisecond) // the first frame fills the socket
+			begin := time.Now()
+			get(t, ctx, srv, "/a", p.h2)
+			select {
+			case err := <-results["/stalled"]:
+				if err != nil {
+					t.Fatalf("Serve returned %v", err)
+				}
+				t.Logf("ended after %v", time.Since(begin))
+			case <-time.After(5 * time.Second):
+				t.Fatal("the replaced stream outlived its end timeout")
+			}
+		})
+	}
+}
+
+// A replaced stream gets no Reconnect either when the hub stops before it
+// has ended.
+func TestReplacedStreamGetsNoReconnectAtShutdown(t *testing.T) {
+	h := New(Options{Tick: 5 * time.Millisecond, Log: slog.New(slog.DiscardHandler)})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go h.Run(ctx)
+	v := text("v", nil, func(context.Context, *sql.Tx) (string, error) { return "v", nil })
+	entered, release := make(chan struct{}), make(chan struct{})
+	old := serve(h, Spec{ID: "tab", Views: []View{v}, Reconnect: "stream", Write: func(*sse.Stream, string, any) error {
+		close(entered)
+		<-release
+		return nil
+	}}, "")
+	<-entered
+	cur := serve(h, Spec{ID: "tab", Views: []View{v}, Reconnect: "stream"}, "")
+	waitFor(t, "the new stream", func() bool { return cur.has(`<p id="v">v</p>`) })
+	stop()
+	<-h.Done()
+	close(release)
+	if err := <-old.done; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(old.bytes()), "data-init") {
+		t.Error("the replaced stream got a reconnect")
+	}
+	if err := <-cur.done; err != nil || !strings.Contains(string(cur.bytes()), "data-init") {
+		t.Errorf("the newer stream got no reconnect: %v", err)
+	}
+}
