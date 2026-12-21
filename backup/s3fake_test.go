@@ -106,8 +106,8 @@ func (s *stallingS3) wrap(next http.Handler) http.Handler {
 // under the key layout that client writes and aborted before detach returns.
 func TestS3AbortOfACancelledSnapshot(t *testing.T) {
 	t.Parallel()
-	// The first upload is the first sync's WAL segment, which Attach waits
-	// for; the second is Attach's snapshot.
+	// The first upload in parts is the first sync's full image, which Attach
+	// waits for; the second is the snapshot of the next Attach.
 	stall := &stallingS3{stalled: 2, entered: make(chan struct{})}
 	srv := httptest.NewServer(stall.wrap(fakeS3(t)))
 	t.Cleanup(srv.Close)
@@ -126,8 +126,16 @@ func TestS3AbortOfACancelledSnapshot(t *testing.T) {
 	for range 7 { // 7 MiB that do not compress: two parts of 5 MiB
 		mustExec(t, db, `INSERT INTO blobs VALUES (randomblob(1 << 20))`)
 	}
+	m.snapshotInterval = time.Nanosecond
 	detach, err := m.Attach(bg, "app", path)
 	if err != nil {
+		t.Fatal(err)
+	}
+	syncEach(t, m, "app", db, `INSERT INTO blobs VALUES ('small')`)
+	if err := detach(bg); err != nil {
+		t.Fatal(err)
+	}
+	if detach, err = m.Attach(bg, "app", path); err != nil {
 		t.Fatal(err)
 	}
 	select {
