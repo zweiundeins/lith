@@ -635,7 +635,7 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 	}()
 
 	db := litestream.NewDB(dbPath)
-	db.SetLogger(m.log.With("replica", name))
+	db.SetLogger(slog.New(prunedHandler{m.log.Handler()}).With("replica", name))
 	client, deletes := countDeletes(m.newClient(name))
 	db.Replica = litestream.NewReplicaWithClient(db, client)
 	if m.tuneDB != nil {
