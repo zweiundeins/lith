@@ -10,7 +10,7 @@ A lith app ships as one static binary and keeps its state in one SQLite file. Th
 
 ## The binary
 
-`go tool task build` builds it with `CGO_ENABLED=0` (SQLite is pure Go), `-trimpath`, and the version from `git describe` in `main.version`. `--version` prints it, `/healthz` answers with it, and the deploy script compares it. Everything the app serves is embedded: templates, static files, migrations.
+`go tool task build` builds it with `CGO_ENABLED=0` (SQLite is pure Go), `-trimpath`, and the version from `git describe` in `main.version`. With uncommitted changes in the checkout, unrelated ones too, that version ends in `-dirty` and no longer says which commit runs: build a release from a clean `git worktree`. `--version` prints it, `/healthz` answers with it, and the deploy script compares it. Everything the app serves is embedded: templates, static files, migrations.
 
 ## The systemd unit
 
