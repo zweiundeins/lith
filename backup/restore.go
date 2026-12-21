@@ -63,14 +63,13 @@ func (m *Manager) restoreTo(ctx context.Context, client litestream.ReplicaClient
 			return restoreLitestream(ctx, r, out, at, check)
 		}
 	}
+	// The plan fails when a file at or before at starts past a gap, by the
+	// exact times of the object metadata: a listing of S3 has whole seconds.
 	plan, err := litestream.CalcRestorePlan(ctx, client, 0, at, m.log)
 	if errors.Is(err, litestream.ErrNoSnapshots) || errors.Is(err, litestream.ErrTxNotAvailable) {
 		return st, ErrNothingToRestore
 	} else if err != nil {
 		return st, fmt.Errorf("cannot calc restore plan: %w", err)
-	}
-	if err := checkGap(ctx, client, plan[len(plan)-1].MaxTXID, at); err != nil {
-		return st, err
 	}
 	st.files = len(plan)
 	for _, info := range plan {
@@ -173,36 +172,6 @@ func restoreLitestream(ctx context.Context, r *litestream.Replica, out string, a
 		st.bytes = fi.Size()
 	}
 	return st, nil
-}
-
-// checkGap fails when the replica holds a file that starts after a gap
-// past the plan's end, maxTXID, and was created before at (any time when
-// at is zero): the plan stops at the gap, and the restore would be older
-// than asked for. CalcRestorePlan checks this only for the latest state.
-// Times are the listing's (S3's LastModified), as for RestoreWindow.
-func checkGap(ctx context.Context, client litestream.ReplicaClient, maxTXID ltx.TXID, at time.Time) error {
-	for level := 0; level < litestream.SnapshotLevel; level++ {
-		itr, err := client.LTXFiles(ctx, level, maxTXID+1, false)
-		if err != nil {
-			return fmt.Errorf("check the restore plan: %w", err)
-		}
-		var gap *ltx.FileInfo
-		for itr.Next() {
-			info := itr.Item()
-			if info.MinTXID > maxTXID+1 && (at.IsZero() || info.CreatedAt.Before(at)) {
-				gap = info
-				break
-			}
-		}
-		if err := errors.Join(itr.Err(), itr.Close()); err != nil {
-			return fmt.Errorf("check the restore plan: %w", err)
-		}
-		if gap != nil {
-			return fmt.Errorf("non-contiguous ltx files: have up to %s but level %d has %s from %s, before the target",
-				maxTXID, level, ltx.FormatFilename(gap.MinTXID, gap.MaxTXID), gap.CreatedAt.Format(time.RFC3339))
-		}
-	}
-	return nil
 }
 
 // staleRestoreAge is how long a restore's working directory goes untouched
