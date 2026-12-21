@@ -91,6 +91,20 @@ func TestAttachSnapshotsWhenDue(t *testing.T) {
 	}
 }
 
+// snapshotDue returns a database of two rows, replicated under name and
+// detached again, whose next Attach takes a snapshot. The first sync goes to
+// the snapshot level itself, so a first Attach takes none.
+func snapshotDue(t *testing.T, m *Manager, name, path string) *sql.DB {
+	t.Helper()
+	m.snapshotInterval = time.Nanosecond
+	db, detach := replicated(t, m, name, path)
+	syncEach(t, m, name, db, `INSERT INTO notes (body) VALUES ('second')`)
+	if err := detach(bg); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
 // TestDetachCancelsASlowSnapshot: a shutdown that detaches many databases
 // does not wait for their snapshots, and every final sync still happens.
 func TestDetachCancelsASlowSnapshot(t *testing.T) {
@@ -103,7 +117,6 @@ func TestDetachCancelsASlowSnapshot(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	h.snapshot.Store(&snapshot)
 
 	type tenant struct {
 		db     *sql.DB
@@ -114,13 +127,14 @@ func TestDetachCancelsASlowSnapshot(t *testing.T) {
 	for i := range 4 {
 		name := fmt.Sprintf("t%d", i)
 		path := filepath.Join(t.TempDir(), name+".db")
-		db := openApp(t, m, path)
-		mustExec(t, db, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)`)
-		detach, err := m.Attach(bg, name, path)
-		if err != nil {
+		tenants = append(tenants, tenant{db: snapshotDue(t, m, name, path), path: path})
+	}
+	h.snapshot.Store(&snapshot)
+	for i := range tenants {
+		var err error
+		if tenants[i].detach, err = m.Attach(bg, fmt.Sprintf("t%d", i), tenants[i].path); err != nil {
 			t.Fatal(err)
 		}
-		tenants = append(tenants, tenant{db, detach, path})
 	}
 	entered.Wait()
 	start := time.Now()
@@ -134,14 +148,14 @@ func TestDetachCancelsASlowSnapshot(t *testing.T) {
 	h.snapshot.Store(nil)
 	for i := range tenants {
 		name := fmt.Sprintf("t%d", i)
-		if n := countLevel(t, m, name, litestream.SnapshotLevel); n != 0 {
-			t.Errorf("%s: snapshots = %d, want the cancelled one gone", name, n)
+		if n := countLevel(t, m, name, litestream.SnapshotLevel); n != 1 {
+			t.Errorf("%s: snapshots = %d, want the first sync's alone, the cancelled one gone", name, n)
 		}
 		out := filepath.Join(t.TempDir(), name+"-restored.db")
 		if err := m.Restore(bg, name, out); err != nil {
 			t.Fatal(err)
 		}
-		if got := bodies(t, out); len(got) != 1 {
+		if got := bodies(t, out); len(got) != 3 {
 			t.Errorf("%s: restored rows = %v, want the last word", name, got)
 		}
 	}
@@ -195,10 +209,9 @@ func TestThePassSkipsABusyReplica(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	h.snapshot.Store(&snapshot)
 	path := filepath.Join(t.TempDir(), "app.db")
-	db := openApp(t, m, path)
-	mustExec(t, db, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)`)
+	db := snapshotDue(t, m, "app", path)
+	h.snapshot.Store(&snapshot)
 	detach, err := m.Attach(bg, "app", path)
 	if err != nil {
 		t.Fatal(err)
@@ -230,9 +243,14 @@ func TestAFailedAttachSnapshotIsLogged(t *testing.T) {
 	base := m.newClient
 	m.newClient = func(name string) litestream.ReplicaClient { return &hookedClient{base(name), h} }
 	snapshot := func(context.Context) error { return errors.New("503 SlowDown") }
+	path := filepath.Join(t.TempDir(), "app.db")
+	db := snapshotDue(t, m, "app", path)
 	h.snapshot.Store(&snapshot)
 
-	db, detach := replicated(t, m, "app", filepath.Join(t.TempDir(), "app.db"))
+	detach, err := m.Attach(bg, "app", path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, 5*time.Second, func() bool { return len(msgs.levels()) > 0 })
 	if got := msgs.levels(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
 		t.Errorf("levels = %v, want one warning", got)
@@ -844,6 +862,7 @@ func TestMaintenanceRecordsTheReplicaSize(t *testing.T) {
 	if st := m.Status(); !st[0].LastSnapshotAt.IsZero() {
 		t.Fatal("a snapshot time before the first pass")
 	}
+	writeAndWaitLevel0(t, m, db, "app", 1)
 	if errs := m.MaintainAll(bg, time.Now()); errs["app"] != nil {
 		t.Fatal(errs["app"])
 	}

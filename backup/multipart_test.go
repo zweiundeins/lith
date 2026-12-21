@@ -221,11 +221,10 @@ func TestACancelledSnapshotAbortsItsUploads(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	h.snapshot.Store(&snapshot)
 
 	path := filepath.Join(t.TempDir(), "app.db")
-	db := openApp(t, m, path)
-	mustExec(t, db, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)`)
+	db := snapshotDue(t, m, "app", path)
+	h.snapshot.Store(&snapshot)
 	detach, err := m.Attach(bg, "app", path)
 	if err != nil {
 		t.Fatal(err)
@@ -249,11 +248,10 @@ func TestATimedOutSnapshotAbortsItsUploads(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	h.snapshot.Store(&snapshot)
 
 	path := filepath.Join(t.TempDir(), "app.db")
-	db := openApp(t, m, path)
-	mustExec(t, db, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)`)
+	db := snapshotDue(t, m, "app", path)
+	h.snapshot.Store(&snapshot)
 	detach, err := m.Attach(bg, "app", path)
 	if err != nil {
 		t.Fatal(err)
