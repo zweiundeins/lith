@@ -200,6 +200,9 @@ func groupStorm(t *testing.T, seed uint64, rounds int) {
 	limit := []int64{-1, 4 << 20, 64 << 20}[r.IntN(3)]
 	o.SSE = sse.Options{Budget: sse.NewBudget(sse.BudgetOptions{Limit: limit, Refuse: limit == 64<<20 && pick(0.5)}),
 		ZstdWindow: 15 + r.IntN(6), ZstdLowMemory: pick(0.5), WriteTimeout: 200 * time.Millisecond}
+	if pick(0.6) { // one slot for both views' groups
+		o.SSE.Compress = make(chan struct{}, 1)
+	}
 	h := New(o)
 	h.shareMin, h.shareEvery = 1+r.IntN(4), 1+r.IntN(20)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -226,6 +229,8 @@ func groupStorm(t *testing.T, seed uint64, rounds int) {
 		tb := &tab{id: id, coding: []string{sse.Zstd, sse.Zstd, sse.Zstd, sse.Zstd, sse.Brotli, ""}[r.IntN(6)], told: &told{}}
 		spec := Spec{ID: id, Views: []View{boardOf("a", rows, &versions[0])}, Slow: pick(0.1), Reconnect: "stream"}
 		if pick(0.3) {
+			spec.Views[0] = boardOf("b", rows, &versions[1])
+		} else if pick(0.3) {
 			spec.Views = append(spec.Views, boardOf("b", rows, &versions[1]))
 		}
 		if pick(0.5) {
@@ -315,7 +320,7 @@ func groupStorm(t *testing.T, seed uint64, rounds int) {
 	peak := 0
 	for range rounds {
 		switch n := r.IntN(100); {
-		case n < 55:
+		case n < 40:
 			versions[0].Add(1)
 			h.Changed([]string{"a"})
 		case n < 60:

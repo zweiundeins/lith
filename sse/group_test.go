@@ -774,7 +774,9 @@ func TestGroupOutlivesAWaitingLeaver(t *testing.T) {
 	g := share.New(o, 1, 100)
 	ctx, cancel := context.WithCancel(t.Context())
 	var streams []*Stream
-	for _, c := range []context.Context{ctx, t.Context()} {
+	stays, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	for _, c := range []context.Context{ctx, stays} {
 		s, err := Open(newRecorder(), request(c, Zstd), o)
 		if err != nil {
 			t.Fatal(err)
@@ -800,6 +802,9 @@ func TestGroupOutlivesAWaitingLeaver(t *testing.T) {
 	<-o.Compress
 	if joined, _ := g.Streams(); joined != 1 {
 		t.Errorf("%d streams share, want the one that stayed", joined)
+	}
+	if !writeFrame(t, streams[1], g, 4, src) {
+		t.Error("the stream that stayed no longer shares")
 	}
 }
 
@@ -881,8 +886,8 @@ func TestGroupSlowStream(t *testing.T) {
 		}
 	}
 	slow.Close()
-	writeFrame(t, behind, g, 9, srcs[9]) // it now waits
-	writeFrame(t, behind, g, 10, srcs[10])
+	writeFrame(t, behind, g, 5, srcs[5]) // it now waits
+	writeFrame(t, behind, g, 6, srcs[6])
 	if src := table(5, 12); !writeFrame(t, fast, g, 12, src) || g.last != 12 || g.log[len(g.log)-1].n != 12 {
 		t.Error("an older frame broke the group")
 	}

@@ -239,8 +239,8 @@ func (s *Stream) yield() ([]byte, error) {
 }
 
 // lock takes g.mu, and before it a slot of Options.Compress when s has a
-// part to make, which due says with g.mu held. The slot is for that part:
-// lock gives it back when another stream made the part meanwhile. It
+// part to make, which due says with g.mu held. It is still to make once s
+// has the slot, as only the stream whose turn it is makes parts. lock
 // reports false, with nothing taken, when s ended while it waited.
 func (g *group) lock(s *Stream, due func() bool) (slot, ok bool) {
 	g.mu.Lock()
@@ -271,10 +271,6 @@ func (g *group) lock(s *Stream, due func() bool) (slot, ok bool) {
 		}
 	}
 	g.mu.Lock()
-	if !due() {
-		g.free()
-		return false, true
-	}
 	return true, true
 }
 
