@@ -102,9 +102,13 @@ look there before changing the behaviour.
   after `started` without `finished`: an op's in-flight count never drops.
   Such a form gets `novalidate` and checks its fields in the expression.
 - Keyed elements that contain Rocket components crash Datastar 1.0.4's morph
-  (`Maximum call stack`, upstream #1209). 1.0.5 has the fix, and so has
-  Starbase's build of it, which lith ships (`lith/datastar`) and the
-  template serves. [starbase, kanban]
+  (`Maximum call stack`, upstream #1209). 1.0.5 has the fix, and so have
+  both builds of it that lith ships (`lith/datastar`). [starbase, kanban]
+- The plain Datastar release, which the template serves, defines no Rocket
+  components: a Starbase component's bundle fails to load on it, since it
+  imports `rocket` from `'datastar'`. A page with one serves `datastar.JS()`
+  in place of `datastar.PlainJS()`, through the same import map. Load one of
+  the two, never both.
 - Expressions on many repeated elements cost compile time and markup per
   frame (200 cards times a few expressions). Put the behaviour on the
   container and delegate. [kanban]
