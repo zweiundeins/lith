@@ -80,6 +80,10 @@ pattern matches.
   connection's statement cache, or a render worker's, for every text it
   makes, and pushes out the statements that repeat. Run it with
   `sqlite.Uncached(ctx)`.
+- Every list a view renders has a bound (`LIMIT`, a window, a page), and its
+  query an index: `EXPLAIN QUERY PLAN` shows no `SCAN` of a table that grows,
+  nor `USE TEMP B-TREE` over many rows. A view renders again on every commit
+  that touches its topics, so its cost grows with the table and the traffic.
 - `rg -n 'Unwatch\(' --type go`: a view swapped for another on navigation
   (a key that carries the route) can be one view keyed by the tab that
   declares its route's topics with `live.Depends`.
@@ -220,6 +224,10 @@ pattern matches.
   five messages an hour, is `edge.NewSliding(5, time.Hour)`. A fixed window
   lets up to twice as many through around the edge between two windows, and
   a bucket (`NewLimiter`) gives tokens back as time passes.
+- `rg -n 'datastar\.JS\(' --type go` in an app without Rocket components
+  (`rg -l "rocket\(" -g '*.js' -g '*.ts' -g '*.templ'` finds none, and no
+  component comes from Starbase): `datastar.PlainJS()` is 12.8 KB under brotli
+  instead of 23.5.
 
 ## Streams
 
@@ -239,6 +247,13 @@ pattern matches.
   it once for all of them (`references/performance.md`). Look for a tab or
   session id in the key of a view whose HTML is the same for everyone, and for
   a `WriteTick` that adds to every frame.
+- A view's Render returns `[]byte`. The hub hashes such a frame, so that an
+  unchanged one is not sent, and can compress it once for all viewers; any
+  other type gets neither.
+- The process has a memory limit the hub can see: `GOMEMLIMIT`, a limit on the
+  container or unit, or `sse.BudgetOptions.Limit`. Without one the streams'
+  budget takes a quarter of the machine's memory, and the hub logs a warning
+  at start (`live: no GOMEMLIMIT`).
 - An action that stores tab state checks that the tab's stream is open
   (`live.Hub.HasStream`, or the session that opened it) before the command:
   otherwise each made-up tab id is a row.
