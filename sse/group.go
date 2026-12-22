@@ -121,7 +121,7 @@ func (s *Stream) writeShared(o offer) (bool, error) {
 	own, parts, err := s.group.take(s, o)
 	switch {
 	case err != nil:
-		return true, s.fail(err)
+		return true, err
 	case len(parts) > 0:
 		return true, s.sendParts(own, parts)
 	case len(own) > 0: // it gave its encoder up for nothing
@@ -168,6 +168,10 @@ func (g *group) take(s *Stream, o offer) (own []byte, parts []part, err error) {
 		if o.n <= g.last || !start && !(in && g.beatsAfter(s.seq) == g.seq) {
 			return nil, nil, nil
 		}
+		if !g.slot(s) {
+			return nil, nil, s.ended() // it still has what it had, for Close
+		}
+		defer g.free()
 		if start {
 			if own, err = s.yield(); err != nil {
 				return nil, nil, err
@@ -221,21 +225,36 @@ func (s *Stream) yield() ([]byte, error) {
 	if s.asleep {
 		return nil, nil
 	}
-	err := s.giveBack()
-	return s.buf.Bytes(), err
+	if err := s.giveBack(); err != nil {
+		return nil, s.fail(err)
+	}
+	return s.buf.Bytes(), nil
+}
+
+// slot waits for one of Options.Compress for s, which free gives back. It
+// reports false when s has ended.
+func (g *group) slot(s *Stream) bool {
+	if g.opt.Compress == nil {
+		return true
+	}
+	select {
+	case g.opt.Compress <- struct{}{}:
+		return true
+	case <-s.ctx.Done():
+		return false
+	}
+}
+
+func (g *group) free() {
+	if g.opt.Compress != nil {
+		<-g.opt.Compress
+	}
 }
 
 // add makes a part of src, the view's frame n or, when n is 0, a heartbeat,
-// for the stream s. It reports false when the group has no encoder for it.
+// for the stream s, in a slot. It reports false when the group has no
+// encoder for it.
 func (g *group) add(s *Stream, start bool, n uint64, src []byte) (ok bool, err error) {
-	if c := g.opt.Compress; c != nil {
-		select {
-		case c <- struct{}{}:
-			defer func() { <-c }()
-		case <-s.ctx.Done():
-			return false, s.ended()
-		}
-	}
 	defer func() {
 		if !ok { // also when the encoder panics: no one takes it again
 			g.enc = nil
@@ -244,8 +263,10 @@ func (g *group) add(s *Stream, start bool, n uint64, src []byte) (ok bool, err e
 	}()
 	g.buf.Reset()
 	if n > 0 {
-		if start, err = g.fit(s, start, len(src)); err != nil || g.enc == nil {
-			return false, err
+		if start, err = g.fit(s, start, len(src)); err != nil {
+			return false, s.fail(err)
+		} else if g.enc == nil {
+			return false, nil
 		}
 	}
 	if start {
@@ -258,10 +279,10 @@ func (g *group) add(s *Stream, start bool, n uint64, src []byte) (ok bool, err e
 		g.began, g.gap = n, min(max(1, 2*g.gap), uint64(g.every))
 	}
 	if _, err := g.enc.Write(src); err != nil {
-		return false, err
+		return false, s.fail(err)
 	}
 	if err := g.enc.Flush(); err != nil {
-		return false, err
+		return false, s.fail(err)
 	}
 	g.seq++
 	g.last = max(g.last, n)
@@ -384,7 +405,7 @@ func (s *Stream) beat(every time.Duration, event func() []byte) (time.Duration, 
 	}
 	parts, next, err := s.group.beats(s, every, event)
 	if err != nil {
-		return 0, s.fail(err)
+		return 0, err
 	}
 	if len(parts) > 0 {
 		err = s.sendParts(nil, parts)
@@ -404,6 +425,10 @@ func (g *group) beats(s *Stream, every time.Duration, event func() []byte) (part
 		if left := every - time.Since(g.beat); left > 0 {
 			return nil, left, nil
 		}
+		if !g.slot(s) {
+			return nil, 0, s.ended()
+		}
+		defer g.free()
 		if ok, err := g.add(s, false, 0, event()); !ok {
 			return nil, 0, err
 		}

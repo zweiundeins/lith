@@ -18,6 +18,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/zweiundeins/lith/internal/share"
+	"github.com/zweiundeins/lith/internal/shutdown"
 )
 
 // plain decodes what a stream has sent so far, which may end in the middle
@@ -638,6 +639,57 @@ func TestGroupCompressSlots(t *testing.T) {
 	cancel()
 	if err := <-wrote; err == nil {
 		t.Error("a write after its request ended")
+	}
+}
+
+// A stream that the server ends while it waits for a slot, for the group's
+// part or a heartbeat, still ends its body, in step with the group or not.
+func TestGroupEndsWhileItWaits(t *testing.T) {
+	for _, joined := range []bool{false, true} {
+		for _, beat := range []bool{false, true} {
+			o := Options{Compress: make(chan struct{}, 1)}
+			g := share.New(o, 1, 100)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			rec := newRecorder()
+			s, err := Open(rec, request(ctx, Zstd), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 1
+			if joined {
+				n = 2
+			}
+			var want strings.Builder
+			for i := 1; i <= n; i++ {
+				writeFrame(t, s, g, i, table(5, i))
+				want.Write(table(5, i))
+			}
+			o.Compress <- struct{}{}
+			time.AfterFunc(20*time.Millisecond, func() { cancel(shutdown.ErrShutdown) })
+			if beat {
+				_, err = share.Beat(s, time.Nanosecond, func() []byte { return Comment("beat") })
+			} else {
+				src := table(5, n+1)
+				share.Offer(s, g, uint64(n+1), src)
+				err = s.Write(src)
+			}
+			if (err == nil) != (beat && !joined) {
+				t.Fatalf("a write that waits as the server ends the stream: %v", err)
+			}
+			<-o.Compress
+			<-ctx.Done()
+			last := Reconnect("stream")
+			if err := s.CloseWith(last); err != nil {
+				t.Errorf("the end: %v", err)
+			}
+			want.Write(last)
+			d, _ := zstd.NewReader(bytes.NewReader(rec.body.Bytes()), zstd.WithDecoderConcurrency(1))
+			got, err := io.ReadAll(d)
+			d.Close()
+			if err != nil || string(got) != want.String() {
+				t.Errorf("joined %v, heartbeat %v: the body ends with %v after %d of %d bytes", joined, beat, err, len(got), want.Len())
+			}
+		}
 	}
 }
 
