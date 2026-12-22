@@ -66,9 +66,11 @@ type Options struct {
 	// bench/RESULTS.md has the trade-off measured on a shared board.
 	ZstdLevel zstd.EncoderLevel
 	// ZstdLowMemory keeps zstd's history at its window: about 1 MiB per
-	// stream instead of 1.65 MiB, for about 40% more CPU per frame
-	// (TestHeapPerStream), since the encoder then shifts its window after
-	// every 128 KiB of input.
+	// stream at window 19 instead of 1.65 MiB (TestHeapPerStream), for 17 to
+	// 41% more CPU per frame with small changes, since the encoder then
+	// shifts its window after every 128 KiB of input. It pays where many
+	// streams send small frames. A Budget with a limit turns it on by itself
+	// as room gets short.
 	ZstdLowMemory bool
 	// BrotliQuality is brotli's quality, 1 to 11 (default 4).
 	BrotliQuality int
