@@ -116,7 +116,165 @@ func (a *Accounts) CountView(key string, id int64) live.View {
 
 A stream that pinned its account for its whole life would keep the account open as long as the tab stays open, and push the pool past its cap. Pinned per render, an account whose tabs sit idle closes, and its next change opens it again.
 
-An app that keeps shared data in a database of its own, a control plane of users and accounts say, gives that database to the hub's `Read`. A render's `db.View(ctx, fn)` on an account's database then sees that the render's transaction reads another file, and opens a transaction of its own on the account's pool.
+## A shared database beside the accounts
+
+An app whose accounts share sign-in, a directory or plans keeps that data in a shared database, open as long as the process runs, with a writer of its own. A rule that spans accounts reads and writes the shared database alone, so one transaction decides it. What belongs to one account stays in the account's file.
+
+### One hub and scoped topics
+
+One hub serves both kinds of database. Its `Read` is the shared database, and every writer reports its commits to it and to the relay job ([below](#one-database-per-command)):
+
+```go
+hub := live.New(live.Options{Read: shared.R})
+w, err := writer.New(shared, writer.Options{OnCommit: func(topics []string) {
+	hub.Changed(topics)
+	relay.Committed("shared", topics) // wakes the relay job
+}})
+if err != nil {
+	return err
+}
+accounts := Open(dir, 128, hub, log)
+```
+
+The shared database's commands touch topics that carry the account, `Topic(key, "plan")`, and the account's opener adds the account to the topics of its own commits, as [above](#the-pool); there it also calls `relay.Committed(key, topics)`. Row ids of an account's tables repeat in the next account, so a topic, a view key or a URL with such an id carries the account's key too. An id that the shared database assigned is unique in the whole app, and a topic made of such ids can go to the hub unscoped from every writer.
+
+A view of both databases lists the topics of both writers. Its render's transaction reads the shared database, and `accounts.View`, which calls `db.View(ctx, fn)` on the account's database, opens a second one there, since the render's transaction reads another file:
+
+```go
+func PlanView(accounts *Accounts, key string) live.View {
+	return live.View{
+		Key:    Topic(key, "plan"),
+		Topics: []string{Topic(key, "plan"), Topic(key, "boards")},
+		Render: func(ctx context.Context, tx *sql.Tx) (any, error) {
+			var plan string
+			if err := tx.QueryRowContext(ctx, `SELECT plan FROM accounts WHERE key = ?`, key).Scan(&plan); err != nil {
+				return nil, err
+			}
+			var boards int
+			err := accounts.View(ctx, key, func(tx *sql.Tx) error {
+				return tx.QueryRowContext(ctx, `SELECT count(*) FROM boards`).Scan(&boards)
+			})
+			if err != nil {
+				return nil, err
+			}
+			return sse.PatchElements(fmt.Appendf(nil, `<p id="plan">%s: %d boards</p>`, plan, boards)), nil
+		},
+	}
+}
+```
+
+The two transactions are two snapshots, and a commit can land between them. It marks the view again, and the next tick renders both parts afresh.
+
+### One database per command
+
+A command writes one database, and the handler picks its writer. A value the handler read in the other database can be out of date once the command runs. A rule that must hold needs its rows in the database the command writes.
+
+Where an action has a part in the other database, the command leaves a relay row in its own transaction, and a job carries the follow-up over. Both kinds of database have the same two tables:
+
+```sql
+CREATE TABLE relay (
+    id      INTEGER PRIMARY KEY, -- grows with time
+    target  TEXT NOT NULL,       -- an account's key, or 'shared'
+    command TEXT NOT NULL,       -- the follow-up's name
+    args    TEXT NOT NULL,       -- its fields as JSON
+    sent    INTEGER              -- unix seconds, NULL until delivered
+);
+CREATE INDEX relay_unsent ON relay (sent, id);
+
+CREATE TABLE relay_done (
+    source TEXT NOT NULL,
+    id     INTEGER NOT NULL,
+    PRIMARY KEY (source, id)
+) WITHOUT ROWID;
+```
+
+Here the shared database counts each account's boards:
+
+```go
+type CreateBoard struct{ Account, Name string }
+
+func (c CreateBoard) Apply(tx *writer.Tx) error {
+	if _, err := tx.Exec(`INSERT INTO boards (name) VALUES (?)`, c.Name); err != nil {
+		return err
+	}
+	tx.Touch("boards")
+	return Queue(tx, "shared", "board-created", BoardCreated{Account: c.Account})
+}
+
+// BoardCreated runs in the shared database.
+type BoardCreated struct {
+	Account string `json:"account"`
+}
+
+func (c BoardCreated) Apply(tx *writer.Tx) error {
+	tx.Touch(Topic(c.Account, "plan"))
+	_, err := tx.Exec(`UPDATE accounts SET boards = boards + 1 WHERE key = ?`, c.Account)
+	return err
+}
+
+// Queue leaves a follow-up for target: its name and its fields as JSON.
+func Queue(tx *writer.Tx, target, name string, cmd writer.Command) error {
+	args, err := json.Marshal(cmd)
+	if err != nil {
+		return err
+	}
+	tx.Touch("relay")
+	_, err = tx.Exec(`INSERT INTO relay (id, target, command, args)
+		VALUES (max(?, (SELECT coalesce(max(id), 0) + 1 FROM relay)), ?, ?, ?)`,
+		time.Now().UnixMicro(), target, name, string(args))
+	return err
+}
+```
+
+The id comes from the clock, so a database restored to an earlier state does not assign an id that a target has already recorded. `Deliver` runs the follow-up on the target's writer. It records the row in `relay_done` in the same transaction, so a second delivery changes nothing, and a follow-up that refuses counts as delivered:
+
+```go
+// Deliver runs a follow-up in its target, once per source and row.
+type Deliver struct {
+	Source string
+	ID     int64
+	Cmd    writer.Command
+}
+
+func (d Deliver) Apply(tx *writer.Tx) error {
+	res, err := tx.Exec(`INSERT INTO relay_done (source, id) VALUES (?, ?) ON CONFLICT DO NOTHING`, d.Source, d.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err // 0: delivered before
+	}
+	var refusal *writer.Refusal
+	if err := tx.Savepoint(d.Cmd.Apply); err != nil && !errors.As(err, &refusal) {
+		return err // the row stays unsent, and the next pass tries again
+	}
+	return nil
+}
+```
+
+The relay job reads a database's unsent rows by id, finds each follow-up by its name, sends it to the target with `Do` in a `Deliver`, then marks the row sent with a command in the source:
+
+- After a row fails, the later rows for the same target wait for the next pass, so a target gets a source's rows in order.
+- `OnCommit` wakes the job when the topics hold `relay`. The job also reads every database when the process starts and once an hour, which finds the rows of a commit whose wake-up a crash lost.
+- A delivery opens an account that is closed. A row for an erased account, whose `Do` returns `ErrErased`, counts as sent.
+- An account that was closed for months may still hold rows an older version wrote, so a follow-up keeps its name and its JSON fields.
+- A sweep deletes sent rows after the backups' retention window, and rows of `relay_done` later than that. After a restore of one database, the others mark the rows they sent it since that point as unsent, and the job delivers them again.
+
+### Op rows in each database
+
+`Act` and `Once` write in the transaction of their command, so the tab's row and `lith_ops` exist in each database ([Op ids and retries](/docs/guides/commands#op-ids-and-retries)). The handler sends the same wrapped command to either writer:
+
+```go
+cmd := writer.Once(sid+":"+a.Op, a)
+if key == "" {
+	return w.Do(ctx, cmd)
+}
+return accounts.Do(ctx, key, cmd)
+```
+
+The tab's view reads the tab's row in the shared database and in the account the page shows, and lists both topics, `TabTopic(tab)` and `Topic(key, TabTopic(tab))`. When both rows hold an op of the same key, the larger op id is the newer. The hourly sweep runs `PruneOnce` and deletes old tab rows in every database.
+
+An op is acked when its own command commits, before its follow-up has run. A view that shows the result reads it from the database the command wrote.
 
 ## Erasing an account
 
