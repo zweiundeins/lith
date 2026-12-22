@@ -721,6 +721,37 @@ func TestColumnTypes(t *testing.T) {
 	}
 }
 
+// Rows of the read pool scan numbers straight into the caller's variables,
+// as the driver's own do, without an allocation for each.
+func TestScanAllocatesNoNumbers(t *testing.T) {
+	ctx := context.Background()
+	d := open(t, Options{Readers: 1})
+	allocs := func(n int) float64 {
+		const query = "WITH RECURSIVE t(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM t LIMIT ?) SELECT i, i, i * 0.5 FROM t"
+		return testing.AllocsPerRun(10, func() {
+			rows, err := d.R.QueryContext(ctx, query, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var a, b int64
+			var f float64
+			for rows.Next() {
+				if err := rows.Scan(&a, &b, &f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := rows.Err(); err != nil || a != int64(999+n) || b != a || f != float64(a)/2 {
+				t.Fatalf("last row %d, %d, %v: %v", a, b, f, err)
+			}
+		})
+	}
+	// One a row is the slice of Scan's arguments.
+	if few, many := allocs(10), allocs(1010); many-few > 1100 {
+		t.Fatalf("1000 more rows took %.0f more allocations", many-few)
+	}
+}
+
 // Many goroutines read through a small pool with a small cache, nested,
 // with rows in flight, some until their context ends, while the write
 // connection commits.

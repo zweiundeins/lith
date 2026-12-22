@@ -89,6 +89,7 @@ var (
 	_ driver.RowsColumnTypeNullable         = (*cachedRows)(nil)
 	_ driver.RowsColumnTypePrecisionScale   = (*cachedRows)(nil)
 	_ driver.RowsNextResultSet              = (*cachedRows)(nil)
+	_ driver.RowsColumnScanner              = (*cachedScanRows)(nil)
 )
 
 // stmtConn is a read connection that keeps the statements its queries ran,
@@ -131,6 +132,11 @@ func (c *stmtConn) QueryContext(ctx context.Context, query string, args []driver
 	rows, err := s.ds.QueryContext(ctx, args)
 	if err != nil {
 		return nil, err
+	}
+	if sc, ok := rows.(driver.RowsColumnScanner); ok {
+		r := &cachedScanRows{cachedRows{Rows: rows, s: s}, sc}
+		s.rows = &r.cachedRows
+		return r, nil
 	}
 	s.rows = &cachedRows{Rows: rows, s: s}
 	return s.rows, nil
@@ -209,6 +215,19 @@ func (r *cachedRows) Close() error {
 		}
 	}
 	return err
+}
+
+// cachedScanRows are cachedRows of a driver that scans straight into the
+// caller's variables, which database/sql finds only on the rows it gets.
+type cachedScanRows struct {
+	cachedRows
+	sc driver.RowsColumnScanner
+}
+
+func (r *cachedScanRows) NextRow() error { return r.sc.NextRow() }
+
+func (r *cachedScanRows) ScanColumn(ctx driver.ScanContext, i int, dest any) error {
+	return r.sc.ScanColumn(ctx, i, dest)
 }
 
 func (r *cachedRows) ColumnTypeScanType(i int) reflect.Type {
