@@ -2,6 +2,18 @@
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
+## Unreleased
+
+- `sse`: a stream whose client left gives its encoder to the next one, brotli's too. Each navigation or lost connection dropped about 1.7 MB of zstd buffers, which the next stream allocated again: 1,000 streams reconnecting every 4 seconds peak at 637 MB resident instead of 2,158 and take 0.06 cores instead of 0.20.
+- `sqlite`: Views and queries on `R` cost less. Rows scan straight into the caller's variables, and a read connection keeps its BEGIN and ROLLBACK prepared: a View that reads 200 rows takes 154 µs instead of 205, and six parallel Views of one row each 2.0 µs instead of 3.5. A driver wrapped by `dbmetrics` works as before.
+- `events`: a replay of 10,000 events takes 23% less time and 68% fewer bytes.
+- `writer`: an idle writer wakes nothing. With a database per tenant, its watch for slow commands took about 20 µs of CPU per tenant and second.
+- `edge`: a static file takes 29% less CPU, since its body goes through a pooled buffer.
+- `live`: a commit skips the topics whose views already wait for the next tick.
+- `datastar`: `PlainJS`, `PlainVersion` and `PlainIntegrity` give the upstream Datastar v1.0.5 release without Rocket, 12.8 KB under brotli instead of 23.5. `JS` stays Starbase's build, byte for byte, and a program embeds only the build it calls for.
+- Template: a new app serves the plain release. Before adding a Starbase component, or any other Rocket component, serve `datastar.JS()` in place of `datastar.PlainJS()` in `internal/web/server.go`. Apps made earlier change nothing.
+- Docs: the tenants guide has a recipe for a shared database beside one per account.
+
 ## v0.5.14 (2026-12-21)
 
 - `live`, `sse`: a stream that a newer one with its ID replaces ends its response cleanly. When the replacement came right after a write, the connection was cut, which a page with `retry: 'error'` takes for an error: it opened its stream again and replaced the newer one in turn.
