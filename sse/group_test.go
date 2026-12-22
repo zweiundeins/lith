@@ -767,3 +767,38 @@ func TestGroupHeartbeatOrder(t *testing.T) {
 		t.Errorf("after %d heartbeats the stream has %q", pings, beats.FindAllString(out, -1))
 	}
 }
+
+// A client that leaves while it waits for a slot leaves the others in step.
+func TestGroupOutlivesAWaitingLeaver(t *testing.T) {
+	o := Options{Compress: make(chan struct{}, 1)}
+	g := share.New(o, 1, 100)
+	ctx, cancel := context.WithCancel(t.Context())
+	var streams []*Stream
+	for _, c := range []context.Context{ctx, t.Context()} {
+		s, err := Open(newRecorder(), request(c, Zstd), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams = append(streams, s)
+	}
+	for i := 1; i <= 3; i++ {
+		for _, s := range streams {
+			writeFrame(t, s, g, i, table(5, i))
+		}
+	}
+	if joined, _ := g.Streams(); joined != 2 {
+		t.Fatalf("%d of 2 streams share", joined)
+	}
+	o.Compress <- struct{}{}
+	time.AfterFunc(20*time.Millisecond, cancel)
+	src := table(5, 4)
+	share.Offer(streams[0], g, 4, src)
+	if err := streams[0].Write(src); err == nil {
+		t.Error("a write after its client left")
+	}
+	_ = streams[0].Close()
+	<-o.Compress
+	if joined, _ := g.Streams(); joined != 1 {
+		t.Errorf("%d streams share, want the one that stayed", joined)
+	}
+}
