@@ -671,3 +671,47 @@ func TestGroupHeartbeatBehindAFrame(t *testing.T) {
 		t.Errorf("its own heartbeat: %v, in the group's frame %v, %d made", err, b.open, pings)
 	}
 }
+
+// A stream that writes something else of the frame's length sends that.
+func TestGroupSendsWhatIsWritten(t *testing.T) {
+	g := share.New(Options{}, 1, 100)
+	s, rec := openTest(t, Options{})
+	for i := 1; i <= 2; i++ {
+		writeFrame(t, s, g, i, table(5, i))
+	}
+	src := table(5, 3)
+	own := bytes.ToUpper(src)
+	share.Offer(s, g, 3, src)
+	if err := s.Write(own); err != nil {
+		t.Fatal(err)
+	}
+	if s.open || !strings.HasSuffix(plain(t, Zstd, rec.body.Bytes()), string(own)) {
+		t.Error("the stream sent the view's frame in place of its own")
+	}
+}
+
+// A stream does not take up a zstd frame that a heartbeat follows, which
+// may be older than its own last one.
+func TestGroupHeartbeatOrder(t *testing.T) {
+	g := share.New(Options{}, 1, 1)
+	a, _ := openTest(t, Options{})
+	s, rec := openTest(t, Options{})
+	pings := 0
+	beat := func() []byte { pings++; return Comment(fmt.Sprintf("beat %d", pings)) }
+	writeFrame(t, a, g, 1, table(5, 1))
+	writeFrame(t, s, g, 1, table(5, 1))
+	writeFrame(t, a, g, 2, table(5, 2)) // begins a zstd frame
+	if _, err := share.Beat(a, time.Hour, beat); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Ping(beat()); err != nil {
+		t.Fatal(err)
+	}
+	writeFrame(t, s, g, 2, table(5, 2))
+	if _, err := share.Beat(s, time.Hour, beat); err != nil {
+		t.Fatal(err)
+	}
+	if out := plain(t, Zstd, rec.body.Bytes()); pings != 2 || !strings.Contains(out, "beat 2") || strings.Contains(out, "beat 1") {
+		t.Errorf("after %d heartbeats the stream has %q", pings, beats.FindAllString(out, -1))
+	}
+}

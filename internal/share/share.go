@@ -20,7 +20,7 @@ var (
 	New func(o any, min, every int) Group
 	// Offer tells the stream st (*sse.Stream) that src, if its next write is
 	// src alone, is the n-th frame of g's view: 1, 2 and so on, or 0 for one
-	// that only st gets.
+	// it does not share.
 	Offer func(st any, g Group, n uint64, src []byte)
 	// Beat sends a stream that shares an encoder the group's heartbeat,
 	// which event makes when none is there yet, and returns when to call it

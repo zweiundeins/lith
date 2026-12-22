@@ -22,7 +22,7 @@ A dirty view does not render while every stream that watches it still has a fram
 
 The hub keeps a view's newest frame while two or more streams watch it, so that a stream that joins gets it at once. Of a view that one stream watches, such as a tab's own, it keeps only the frame's length and hash once the stream has the frame: a render that repeats it goes to no stream, and a stream that joins gets a frame rendered in the next tick. A frame that is not \[]byte has no hash, and the hub keeps it.
 
-A view that eight or more zstd streams watch compresses each new \[]byte frame once, and those streams send the same bytes. A stream does so while it writes that view's every frame, each alone and unchanged. A frame of another view, a notice, an acknowledgement, a tailored write or a missed frame makes it compress for itself again, with an encoder of its own, for its next 100 frames of the view or more. Nothing a stream writes besides reaches the others.
+The zstd streams that watch one view, eight or more, share an encoder: the first that needs a new \[]byte frame compresses it for all. A stream shares while it writes that view's every frame, each alone and unchanged. A frame of another view, a notice, an acknowledgement, a tailored write or a missed frame makes it compress for itself, for its next 100 frames of the view or more. Nothing a stream writes besides reaches the others.
 
 ## Constants
 

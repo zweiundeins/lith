@@ -344,10 +344,6 @@ func (h *Hub) publish(t *tick, starved bool) {
 				v.size = len(b)
 			}
 		}
-		n := v.n
-		if same {
-			n = 0
-		}
 		owed := false
 		for _, w := range v.watches {
 			if w.skip == t.seq {
@@ -359,7 +355,7 @@ func (h *Hub) publish(t *tick, starved bool) {
 				if len(w.s.offers) == 0 {
 					t.streams = append(t.streams, w.s)
 				}
-				w.s.offers = append(w.s.offers, offer{w, f, n})
+				w.s.offers = append(w.s.offers, offer{w, f, v.n})
 			}
 		}
 		v.owed = owed

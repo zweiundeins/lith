@@ -255,13 +255,12 @@ type BudgetStats struct {
 	// Reserved is what the open streams hold: their tiers, 32 KiB each
 	// besides, and Frames.
 	Reserved int64
-	Frames   int64 // booked through Hold: the frames a live hub keeps, and the encoders it shares among streams
+	Frames   int64 // booked through Hold: the frames a live hub keeps, and the encoders its streams share
 	// Streams counts the open streams by what they hold: a tier such as
 	// "zstd 2^19", "zstd 2^17 low memory" or "br q4 2^18"; "zstd asleep"
 	// for zstd streams without an encoder (before their first write,
 	// hibernating, sharing a live hub's, or, without Refuse, waiting for
-	// room); "identity" for
-	// streams that go out uncompressed.
+	// room); "identity" for streams that go out uncompressed.
 	Streams  map[string]int
 	Refused  int64 // streams turned away since NewBudget
 	Reopened int64 // streams asked to open again for a better tier (Stream.Upgrade)
