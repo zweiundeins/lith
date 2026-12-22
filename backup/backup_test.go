@@ -229,6 +229,9 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		{Bucket: "b", Dir: "/tmp/x"},
 		{Bucket: "b", RetentionWindow: -time.Hour},
 		{Bucket: "b", Prefix: "../escape"},
+		{Bucket: "b", MonitorInterval: -time.Second},
+		{Bucket: "b", MonitorInterval: 5}, // nanoseconds, where 5 seconds were meant
+		{Bucket: "b", MonitorInterval: time.Hour},
 	} {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("New(%+v) succeeded", cfg)
@@ -255,6 +258,7 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("APP_BACKUP_RETENTION", "720h")
 	t.Setenv("APP_BACKUP_SNAPSHOT_INTERVAL", "12h")
 	t.Setenv("APP_BACKUP_SNAPSHOT_TIMEOUT", "5m")
+	t.Setenv("APP_BACKUP_MONITOR_INTERVAL", "5s")
 	cfg, err := ConfigFromEnv("APP_BACKUP_")
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +267,7 @@ func TestConfigFromEnv(t *testing.T) {
 		Bucket: "bucket", Endpoint: "https://s3.example", Region: "ch-1",
 		AccessKeyID: "id", SecretAccessKey: "secret", ForcePathStyle: true, ContentMD5: true,
 		Prefix: "prod", RetentionWindow: 720 * time.Hour, SnapshotInterval: 12 * time.Hour,
-		SnapshotTimeout: 5 * time.Minute,
+		SnapshotTimeout: 5 * time.Minute, MonitorInterval: 5 * time.Second,
 	}
 	if cfg != want {
 		t.Errorf("ConfigFromEnv = %+v, want %+v", cfg, want)

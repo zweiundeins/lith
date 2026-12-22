@@ -21,8 +21,13 @@ import (
 
 func main() {
 	start := run
-	if len(os.Args) > 1 && os.Args[1] == "verify" {
-		start = func(string) error { return verify() }
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "verify":
+			start = func(string) error { return verify() }
+		case "restore":
+			start = func(string) error { return restore(os.Args[2:]) }
+		}
 	}
 	if err := start("data/app.db"); err != nil {
 		slog.Error("app", "err", err)
@@ -49,6 +54,31 @@ func verify() error {
 		Names:   func(context.Context) ([]string, error) { return []string{"app"}, nil },
 		Retries: []time.Duration{10 * time.Minute},
 	})
+}
+
+// restore is "app restore <new file> [moment]": it writes the replica's
+// latest state, or its state at a moment in RFC 3339, to a new file. With
+// BACKUP_AS_OF set it reads the bucket as it was just before that second.
+func restore(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: app restore <new file> [moment]")
+	}
+	var at time.Time // zero: the latest state
+	if len(args) > 1 {
+		var err error
+		if at, err = time.Parse(time.RFC3339, args[1]); err != nil {
+			return err
+		}
+	}
+	cfg, err := backup.ConfigFromEnv("BACKUP_")
+	if err != nil {
+		return err
+	}
+	m, err := backup.New(cfg)
+	if err != nil {
+		return err
+	}
+	return m.RestoreAt(context.Background(), "app", args[0], at)
 }
 
 func run(path string) error {

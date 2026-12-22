@@ -93,7 +93,7 @@ if err != nil {
 }
 ```
 
-1. `RestoreIfMissing` runs before the database opens: opening creates an empty file, and a restore that finds a file does nothing. On a fresh disk it restores the replica's latest state; with nothing replicated yet, it does nothing.
+1. `RestoreIfMissing` runs before the database opens: opening creates an empty file, and a restore that finds a file does nothing. On a fresh disk it restores the replica's latest state; with nothing replicated yet, it does nothing. When a versioned bucket still holds old versions of a replica that is empty, it logs a warning before the app starts with an empty database: the replica was purged, or someone deleted it ([Restoring after a stolen storage key](#restoring-after-a-stolen-storage-key)). A key that may not list versions gets no warning.
 2. With Litestream attached, the database opens with `sqlite.CheckpointExternal`: Litestream checkpoints at positions it has copied. One owner for checkpoints; without Litestream the writer has them. `CheckpointExternal` also keeps the WAL when the database closes, and the `-wal` and `-shm` files stay beside it: remove them with the database when you delete or replace it.
 3. `Attach` starts replicating and returns once the first sync has reached the replica.
 
@@ -145,6 +145,16 @@ When the newest snapshot is older than a day, `Attach` writes one in the backgro
 Litestream writes each WAL segment to the directory beside the database (`backup.MetaPath(path)`, `.app.db-litestream/ltx/0`) before the replica uploads it. Litestream itself removes them there only after compacting them into a level the manager doesn't keep, so up to `backup/v0.3.1` nothing removed them: a database taking about 2,000 photos an hour into an image cache wrote 2 to 4 GB of them a day, 7.4 GB in 13,790 files against a 349 MB database, until the disk was full and SQLite could no longer open. Since `backup/v0.3.2` an attached replica removes them every 15 s once the replica holds them and they are `Config.LocalL0Retention` old (5 minutes, Litestream's own default, `BACKUP_LOCAL_L0_RETENTION` with `ConfigFromEnv`), oldest first, and keeps the newest, which Litestream reads for its position. The first pass runs right after `Attach`, so a backlog from an older version goes with the upgrade, logged once. A segment the replica has not uploaded stays: while the storage provider is down, the directory holds every write since. `app_backup_replica_local_l0_files{replica}` and `app_backup_replica_local_l0_bytes{replica}` are what it holds, `app_backup_replica_local_l0_removed_total{replica}` what went; alert when the bytes keep growing, or on the disk itself.
 
 `m.Collector("app")` exports `app_backup_enabled`, the last sync and the last verification of each replica, its snapshot's time and its size. The size counts current objects only: on a versioned bucket the old versions and delete markers come on top, and the bucket's storage can be about twice what the panel shows. Register it even when the manager is disabled: `app_backup_enabled 0` is the alert for a process that backs up nothing. `app_backup_replica_verify_retried_total{replica}` counts the runs in which a replica failed and then passed on a retry, and `app_backup_replica_verify_attempts{replica}` is the number of verifications in the last run: worth a panel, since a replica that keeps needing retries points at the provider, but not an alert. `app_backup_replica_maintenance_passes_total{replica}` and `app_backup_replica_pruned_objects_total{replica}` count the maintenance of each attached replica; the passes over replicas that were not attached add to `app_backup_detached_maintenance_passes_total`, `app_backup_detached_maintenance_failures_total` and `app_backup_detached_pruned_objects_total`, without a label, so that a list of thousands of tenants adds no series. The pruned counts are approximate: a delete that fails in part counts nothing, and a key already gone counts. `app_backup_detached_last_pass_timestamp_seconds` is when the last pass over the names ended; a failed `Names` leaves it where it was, so older than two days it is the alert for a loop that does not run or a list that keeps failing: `time() - app_backup_detached_last_pass_timestamp_seconds > 2 * 86400 and app_backup_detached_last_pass_timestamp_seconds > 0`, since it reads 0 until the first pass ends, about ten minutes after the start. A pass in which every name failed still sets it; the failures counter and the error log show that one.
+
+## Check interval of attached databases
+
+Litestream checks each attached database for new commits once a second, an idle one too. `Config.MonitorInterval` (`BACKUP_MONITOR_INTERVAL`, 100 ms to 1 minute) changes that. It pays with hundreds of databases attached, most of them idle: 256 idle databases on a local replica took 5.3% of a core at 1 s and 2.4% at 5 s (eight alternated runs of 30 s, medians, on the efficiency cores of an i5-13500). Below a few hundred databases, keep the default.
+
+The price is what a lost disk takes with it. A commit reaches the replica at the next check, plus about a second and the upload, so with 5 s a server lost with its disk loses up to 5 s of writes and that second, instead of 1 s and that second. A process that is killed while its disk survives loses nothing at any interval, since the next `Attach` uploads what the replica lacks, and `detach` uploads the last commits without waiting for a check. Three more things change with a longer interval:
+
+- One WAL segment holds the commits of one interval, so `RestoreAt` lands up to an interval before the moment it is given. A busy database also writes fewer segments, which makes its restores faster.
+- The WAL grows for an interval before Litestream can checkpoint it.
+- `app_backup_replica_last_sync_timestamp_seconds` keeps moving every few seconds and does not show the interval: it says that the replica holds what Litestream has read, not what the app has committed. An alert on its age needs no change.
 
 ## What a verification costs
 
@@ -234,7 +244,7 @@ An account erased for good also leaves its replica: detach it, then `m.PurgeRepl
 
 Some providers list what they hold late. On Infomaniak's older object storage, S3 over OpenStack Swift (`s3.pub2.infomaniak.cloud`), an object written two seconds before a purge was missing from the purge's listing, and deleted objects stayed listed for a few seconds. So on S3 `PurgeReplica` lists the replica again `Config.PurgeSettle` (15 s) after its deletes and deletes what that listing shows, up to three listings, and fails when the third still shows objects, so that a retry deletes them. A purge takes those 15 s at least. A provider whose listings show every object at once needs far less: AWS, and Infomaniak's native S3 on Ceph (`s3.gva2.infomaniak.cloud`), where a millisecond will do. A listing that lags longer than the setting still hides an object, so an erasure that must be certain runs `PurgeReplica` again later, which deletes nothing when the replica is gone.
 
-On a versioned bucket a purge's deletes leave delete markers, and the old versions stay until the bucket's lifecycle rules remove them; with Object Lock they stay at least until their retention ends. An erased account's replica is then gone from every listing, and from every restore and verification, which read current objects only, but its data stays in the bucket's old versions for that long. Say so in the app's privacy policy ([Versioned and locked buckets](#versioned-and-locked-buckets)).
+On a versioned bucket a purge's deletes leave delete markers, and the old versions stay until the bucket's lifecycle rules remove them; with Object Lock they stay at least until their retention ends. An erased account's replica is then gone from every listing, and from every restore and verification that reads current objects, but its data stays in the bucket's old versions for that long. A Manager with `Config.AsOf` reads old versions, so it restores the account for as long as they last: after such a recovery, erase again every account erased since the moment it went back to. Say in the app's privacy policy how long the old versions stay ([Versioned and locked buckets](#versioned-and-locked-buckets)).
 
 An upload of 5 MiB or more goes to S3 in parts, and one that is cut off, such as a snapshot that detach cancels or one in a process that crashed, can leave its parts in the bucket: pages of the account's database that a listing of objects does not show. The S3 SDK's own abort runs with the context that was cancelled, so it fails. When a snapshot is cut off, by detach, a shutdown or its timeout, the manager lists the unfinished uploads under the replica's snapshot level and aborts them with a fresh context, best effort, before the name can be attached again, so a new snapshot of the name is never among them. `PurgeReplica` holds the name, lists every unfinished upload under it and aborts it before it deletes anything; when it cannot, the purge fails and a retry finds them again. A provider that does not implement the listing (`NotImplemented`) has nothing the manager can abort: the purge goes on and logs that once. The purge is the reliable fix. As a backstop, give the bucket a lifecycle rule `AbortIncompleteMultipartUpload` after a day where the provider supports it: AWS does, and so do several S3-compatible providers, but S3 layers on OpenStack Swift (Infomaniak's object storage is one) may not implement lifecycle rules at all. We could not confirm it for Infomaniak, so test it with `aws s3api put-bucket-lifecycle-configuration` before relying on it.
 
@@ -249,6 +259,40 @@ A key that can write the replica can also delete it. A versioned bucket keeps wh
 On the locked bucket a plain delete works (a delete marker), destroying a version is refused with and without `x-amz-bypass-governance-retention`, and the key that owns the bucket can change the default retention for new objects only. A bucket policy that denies `s3:DeleteObjectVersion` refuses the owning key too, but that key may delete the policy, so it is no protection against a stolen key: all EC2 credentials of one OpenStack user are one principal.
 
 Size the retention to the time a lost replica would take to notice: the daily restore check reads current objects only and does not see old versions. Every version kept is storage paid for, and an erased account's data stays in old versions until they expire ([Erasing an account](#erasing-an-account)).
+
+The default retention counts from the upload of each object, not from the moment a newer one replaces it. A database without writes gets no new snapshot, since nothing changed, so its newest snapshot is as old as its last change: with 30 days of lock and 40 quiet days, a stolen key can destroy the only copy in the bucket. Choose a retention longer than your quietest database stays unchanged, or extend the lock of the newest snapshot and the segments after it yourself (`PutObjectRetention`); the `backup` module extends none.
+
+## Restoring after a stolen storage key
+
+Whoever holds the server's key can delete the replica, overwrite its objects or add false ones. On a versioned bucket all of that leaves the old versions in place, and on a locked one nobody can destroy them before their retention ends. A normal restore reads current objects: it finds nothing, or what the attacker uploaded. With `Config.AsOf` (`BACKUP_AS_OF`), a Manager reads the bucket as it was just before that second instead, from object versions and delete markers. `Restore`, `RestoreAt`, `RestoreWindow`, `RestoreTimeline`, `VerifyRestore` and `VerifyOnce` work on that state, and nothing is written: `Attach`, `RestoreIfMissing`, `PurgeReplica` and maintenance fail, with an error that names the variable to unset, so an app does not start with it by accident.
+
+It needs a provider with versioning that lists object versions, which Cloudflare R2 does not have. It has run against MinIO with Object Lock in compliance mode, with a recovery key that may only read versions. Try it on your provider's bucket before you depend on it.
+
+1. Revoke the stolen key. If the server's database is intact, start the app with a new key and a new `BACKUP_PREFIX`: it replicates from a full image, and the steps below then serve only its older history. If the database is gone, keep the app stopped, or it starts empty.
+2. Purge nothing under the old prefix, and stop lifecycle rules that expire old versions. A version whose retention has ended can be destroyed.
+3. Create a recovery key that may only read versions, and keep it off the server: `s3:ListBucketVersions` on the bucket and `s3:GetObjectVersion` on its objects.
+4. Find the first second of the attack in the bucket's own times, not the server's. The Manager's pruning shows as delete markers at its hourly pass, over the oldest segments, a deleted replica as markers over everything at once. Look for uploads the server did not make, too, with `Versions[]` in place of `DeleteMarkers[]`. The keys start with `BACKUP_PREFIX`, if you set one, and the replica's name. An endpoint other than AWS needs `--endpoint-url`.
+
+   ```sh
+   aws s3api list-object-versions --bucket "$BUCKET" --prefix app/ \
+     --query 'DeleteMarkers[].LastModified' --output text | tr '\t' '\n' | sort | uniq -c
+   ```
+
+5. Restore into a new file, away from the server, with the recovery key, the old prefix and `BACKUP_AS_OF` set to that second, such as `2026-12-22T04:10:00Z`. The example app has a command for it, `app restore <new file>`, which takes a moment as well:
+
+   ```go source=site/internal/docs/example/backup/main.go
+   m, err := backup.New(cfg)
+   if err != nil {
+   	return err
+   }
+   return m.RestoreAt(context.Background(), "app", args[0], at)
+   ```
+
+6. Read the data. A database that an attacker uploaded passes the integrity check, so only its content tells. If it is wrong, or the log says that objects had been replaced by other content before `AsOf`, take an earlier second. A "non-contiguous" error means that a segment's versions were destroyed: `RestoreAt` to a moment before the gap still works.
+7. Erase again every account that was erased since that moment.
+8. Swap the file in while the app is stopped, without the old `-wal` and `-shm` ([Restoring to a moment](#restoring-to-a-moment)). Unset `BACKUP_AS_OF`, set the new key and the new prefix, start the app and verify a restore.
+
+`AsOf` counts whole seconds and excludes the one it names. A version destroyed outright is gone, and generations of Litestream v0.3 are not read. The recovery lists every version and marker under the replica, 1,000 a request, so a replica with years of kept versions takes a while to list.
 
 ## Two slots for a rollback
 

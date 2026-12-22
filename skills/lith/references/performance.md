@@ -158,8 +158,10 @@ HTML, about 4,000 frames a second, i5-13500, 2026-10-14; brotli from
 - Better compression sends fewer bytes than brotli for about brotli's CPU, at
   5.6 MiB a stream.
 - `sse.Options.ZstdLowMemory` keeps zstd's history at its window: 1.0 MiB a
-  stream instead of 1.65 MiB, for 40% more CPU per frame with 20 streams
-  (`TestHeapPerStream`, `bench/RESULTS.md`).
+  stream instead of 1.65 MiB at window 19 (`TestHeapPerStream`), for 17 to 41%
+  more CPU per frame with small changes. Leave it off for large frames; set it
+  where many streams send small ones. A budget with a limit turns it on by
+  itself as room gets short.
 
 Slow links: the page measures once into `$_slow` (navigator.connection's
 saveData or 2g/3g; where it is missing, Navigation Timing: first byte over

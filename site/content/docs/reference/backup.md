@@ -51,6 +51,9 @@ const (
 	// DefaultLocalL0Retention is Litestream's own: how long a WAL segment
 	// stays in the local directory after it reached the replica.
 	DefaultLocalL0Retention = litestream.DefaultL0Retention
+
+	// DefaultMonitorInterval is Litestream's own.
+	DefaultMonitorInterval = litestream.DefaultMonitorInterval
 )
 ```
 
@@ -138,6 +141,17 @@ type Config struct {
 	// does the newest, which Litestream reads.
 	LocalL0Retention time.Duration
 
+	// MonitorInterval is how often Litestream checks an attached database for
+	// new commits, an idle one too; zero means DefaultMonitorInterval (1 s),
+	// and New takes 100 ms to 1 minute. A longer one saves CPU where hundreds
+	// of databases sit idle. Commits then reach the replica up to that much
+	// later, plus about a second and the upload, so a server lost with its
+	// disk loses that many more seconds of writes. A killed process whose
+	// disk survives loses none: the next Attach uploads them. One WAL segment
+	// holds the commits of one interval, so a restore to a moment lands up to
+	// an interval before it.
+	MonitorInterval time.Duration
+
 	// PurgeSettle is how long PurgeReplica waits after its deletes before
 	// it lists an S3 replica again, deleting what the listing shows, and
 	// between two more listings while one shows objects. Zero means
@@ -148,8 +162,26 @@ type Config struct {
 	// millisecond will do.
 	PurgeSettle time.Duration
 
+	// AsOf, if set, makes the Manager read the bucket as it was just before
+	// that second, from object versions and delete markers: what was deleted,
+	// overwritten or added since does not count. It is for recovery after a
+	// stolen key emptied or falsified a replica on a versioned or locked S3
+	// bucket. Restore, RestoreAt, RestoreWindow, RestoreTimeline,
+	// VerifyRestore, VerifyOnce and ReplicaNames work, and nothing is
+	// written: Attach, RestoreIfMissing, PurgeReplica and maintenance fail,
+	// so an app does not start with it. Give the first second of the attack
+	// by the bucket's LastModified times, not the server's clock; New takes
+	// no moment in the future.
+	//
+	// It needs s3:ListBucketVersions and s3:GetObjectVersion: give them to a
+	// key the server does not have. A version deleted outright is gone, and
+	// generations of Litestream v0.3 are not read. ReplicaNames lists every
+	// name with a version or delete marker left, purged ones too.
+	AsOf time.Time
+
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+
 }
 ```
 
@@ -161,7 +193,7 @@ Config says where replicas go: set Bucket for S3, or Dir for a local directory (
 func ConfigFromEnv(prefix string) (Config, error)
 ```
 
-ConfigFromEnv reads a Config from the environment variables prefix plus BUCKET, ENDPOINT, REGION, ACCESS\_KEY\_ID, SECRET\_ACCESS\_KEY, FORCE\_PATH\_STYLE and CONTENT\_MD5 (bools), DIR, PREFIX, RETENTION, SNAPSHOT\_INTERVAL, SNAPSHOT\_TIMEOUT, LOCAL\_L0\_RETENTION and PURGE\_SETTLE (durations such as 720h). With prefix "BACKUP\_" the bucket is BACKUP\_BUCKET.
+ConfigFromEnv reads a Config from the environment variables prefix plus BUCKET, ENDPOINT, REGION, ACCESS\_KEY\_ID, SECRET\_ACCESS\_KEY, FORCE\_PATH\_STYLE and CONTENT\_MD5 (bools), DIR, PREFIX, RETENTION, SNAPSHOT\_INTERVAL, SNAPSHOT\_TIMEOUT, LOCAL\_L0\_RETENTION, MONITOR\_INTERVAL and PURGE\_SETTLE (durations such as 720h), and AS\_OF (RFC 3339, such as 2026-12-22T04:10:00Z). With prefix "BACKUP\_" the bucket is BACKUP\_BUCKET.
 
 ### type MaintenanceOptions {#MaintenanceOptions}
 
@@ -272,7 +304,7 @@ Enabled reports whether the Manager replicates.
 func (m *Manager) MaintainAll(ctx context.Context, now time.Time) map[string]error
 ```
 
-MaintainAll runs one maintenance pass on every attached replica, as of now: a full snapshot when the newest is older than the snapshot interval, then pruning of the history older than the retention window.
+MaintainAll runs one maintenance pass on every attached replica, as of now: a full snapshot when the newest is older than the snapshot interval, then pruning of the history older than the retention window. With Config.AsOf set nothing can be attached, and the result is one error under "".
 
 #### func (*Manager) PurgeReplica {#Manager.PurgeReplica}
 
@@ -280,7 +312,7 @@ MaintainAll runs one maintenance pass on every attached replica, as of now: a fu
 func (m *Manager) PurgeReplica(ctx context.Context, name string) error
 ```
 
-PurgeReplica deletes everything replicated under name, for an erasure: the objects, and on S3 the parts of every unfinished multipart upload under it, which a listing of objects does not show. It fails without deleting anything when those uploads cannot be listed or aborted, so that a retry finds them. On S3 it lists the replica again Config.PurgeSettle after its deletes, for a provider whose listings lag, and deletes what that listing shows; it lists up to three times while objects show, and fails when the third listing still shows some, so it takes PurgeSettle at least. An object whose listing lags longer is still missed: an erasure that must be certain purges again later, which is harmless. The database must be detached first. Purging a name never replicated, or on a disabled Manager, does nothing.
+PurgeReplica deletes everything replicated under name, for an erasure: the objects, and on S3 the parts of every unfinished multipart upload under it, which a listing of objects does not show. It fails without deleting anything when those uploads cannot be listed or aborted, so that a retry finds them. On S3 it lists the replica again Config.PurgeSettle after its deletes, for a provider whose listings lag, and deletes what that listing shows; it lists up to three times while objects show, and fails when the third listing still shows some, so it takes PurgeSettle at least. An object whose listing lags longer is still missed: an erasure that must be certain purges again later, which is harmless. The database must be detached first. Purging a name never replicated, or on a disabled Manager, does nothing. With Config.AsOf set it fails.
 
 #### func (*Manager) ReplicaNames {#Manager.ReplicaNames}
 
@@ -288,7 +320,7 @@ PurgeReplica deletes everything replicated under name, for an erasure: the objec
 func (m *Manager) ReplicaNames(ctx context.Context) ([]string, error)
 ```
 
-ReplicaNames lists the names of the replicas the bucket (or Dir) holds under Config.Prefix, sorted, without the prefix: every name something was ever replicated under, attached or not, including a name whose PurgeReplica failed and left objects behind. An app that removes tenants compares it to its own account list and purges the names it no longer has. With no Prefix that is every top-level name in the bucket, also those of anything else stored there. Names PurgeReplica would refuse are left out. A disabled Manager returns nil.
+ReplicaNames lists the names of the replicas the bucket (or Dir) holds under Config.Prefix, sorted, without the prefix: every name something was ever replicated under, attached or not, including a name whose PurgeReplica failed and left objects behind. An app that removes tenants compares it to its own account list and purges the names it no longer has. With no Prefix that is every top-level name in the bucket, also those of anything else stored there. Names PurgeReplica would refuse are left out. A disabled Manager returns nil. With Config.AsOf set it lists every name with a version or delete marker left, a purged one's too.
 
 #### func (*Manager) Restore {#Manager.Restore}
 
@@ -313,6 +345,8 @@ func (m *Manager) RestoreIfMissing(ctx context.Context, name, dbPath string) err
 ```
 
 RestoreIfMissing restores the replica under name to dbPath when no file is there: a first boot on a fresh disk, or recovery after losing one. It does nothing when the Manager is disabled, the file exists, or nothing was ever replicated under name. A restore that fails quick\_check is removed again. Like every restore, it first removes a -wal or -shm file left beside the missing database, which SQLite would otherwise replay into the restored file. Leave the Litestream directory (MetaPath) in place: the next Attach uploads the restored file as a full image.
+
+When there is nothing to restore but an S3 bucket still holds old versions under name, it logs a warning and returns nil: the replica was purged, or someone deleted it (see Config.AsOf). A key that may not list versions gets no warning. With Config.AsOf set it fails, whether or not the file exists.
 
 #### func (*Manager) RestoreTimeline {#Manager.RestoreTimeline}
 
@@ -344,7 +378,7 @@ RetentionWindow is how far back a restore can reach.
 func (m *Manager) RunMaintenanceLoop(ctx context.Context, opt MaintenanceOptions)
 ```
 
-RunMaintenanceLoop maintains the attached replicas every opt.Interval and, when opt.Names is set, the names not attached every opt.DetachedInterval, until ctx is done. An attached replica costs a listing of each level per pass, for Status. Its failure is logged as a warning, since the next pass retries it, and as an error from its third failed pass in a row on. The names not attached that fail are logged once per pass, as a count with the first few names, by the same rule, and so is a failure of opt.Names.
+RunMaintenanceLoop maintains the attached replicas every opt.Interval and, when opt.Names is set, the names not attached every opt.DetachedInterval, until ctx is done. An attached replica costs a listing of each level per pass, for Status. Its failure is logged as a warning, since the next pass retries it, and as an error from its third failed pass in a row on. The names not attached that fail are logged once per pass, as a count with the first few names, by the same rule, and so is a failure of opt.Names. With Config.AsOf set it logs an error and returns.
 
 #### func (*Manager) RunVerifyLoop {#Manager.RunVerifyLoop}
 
@@ -400,10 +434,15 @@ WALAutocheckpoint is the value for PRAGMA wal\_autocheckpoint on the application
 
 ```go
 type ReplicaStatus struct {
-	Name       string
-	Path       string
-	LastSyncAt time.Time // zero until the first sync
-	TXID       string    // replicated position, "" until known
+	Name string
+	Path string
+	TXID string // replicated position, "" until known
+
+	// LastSyncAt is when the replica last held everything Litestream had
+	// read from the database, zero until the first sync. It moves on every
+	// few seconds, also while the database is idle and between the checks of
+	// Config.MonitorInterval.
+	LastSyncAt time.Time
 
 	LastVerifyAt time.Time // zero until VerifyRestore ran
 	VerifyOK     bool      // the last VerifyRestore restored and passed integrity_check
