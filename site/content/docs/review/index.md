@@ -121,6 +121,10 @@ A navigation that unwatches one view and watches another, whose key carries the 
 ```sh
 rg -n 'Unwatch\(' --type go
 ```
+### A list without a bound
+
+A view renders again on every commit that touches its topics, so a list without a `LIMIT`, a window or a page costs more with every row and every write. Give each list a bound and its query an index: `EXPLAIN QUERY PLAN` shows no `SCAN` of a table that grows, nor `USE TEMP B-TREE` over many rows ([Reads](/docs/guides/reads)).
+
 ## Events
 
 ### A render that replays a stream
@@ -289,6 +293,15 @@ A limit promised to people, such as five messages an hour, is `edge.NewSliding(5
 rg -n 'edge\.NewWindow\(' --type go
 ```
 
+### Rocket served to pages without components
+
+`datastar.JS()` contains Rocket and is 23.5 KB under brotli. An app without Rocket components, its own or Starbase's, serves `datastar.PlainJS()`, which is 12.8 KB ([Edge](/docs/guides/edge)). The first command finds the build served, the second the app's own components:
+
+```sh
+rg -n 'datastar\.JS\(' --type go
+rg -l "rocket\(" -g '*.js' -g '*.ts' -g '*.templ'
+```
+
 ## Streams
 
 ### A stream outside lith/live
@@ -310,6 +323,18 @@ Every stream counts against a cap, every write to the network has a deadline, an
 ```sh
 rg -n 'live\.Spec\{' --type go
 ```
+
+### A shared view that every tab gets for itself
+
+A view that many people watch is one view, keyed by what it shows, with what is personal in the tab's own view. The hub then renders it once, and compresses it once for eight or more zstd streams. A tab or session id in the key of a view whose HTML is the same for everyone undoes both, and a `WriteTick` that adds to every frame undoes the second ([Streams](/docs/guides/streams)).
+
+### A frame that is not bytes
+
+The hub hashes a `[]byte` frame, so that an unchanged one is not sent, and can compress it once for all viewers. A Render that returns another type gets neither.
+
+### Streams without a memory limit
+
+Without `GOMEMLIMIT`, a limit on the container or unit, or `sse.BudgetOptions.Limit`, the streams' budget takes a quarter of the machine's memory, and the hub logs `live: no GOMEMLIMIT` at start. Set one of them ([Streams](/docs/guides/streams)).
 
 ### Tab state for a tab without a stream
 
@@ -377,6 +402,7 @@ Every table that grows has a rule for what it keeps, and a sweep that enforces i
 ## Operations
 
 - **Backups.** Litestream with a restore that is verified, or `VACUUM INTO` copies on a timer, copied off the machine. A `cp` of a WAL database is not a backup ([Backups](/docs/guides/backups)).
+- **A stolen key.** The key on the server can delete the replica. Data that must survive that needs a bucket with Object Lock or versioning, a second key that may only read versions, and one rehearsed restore with `Config.AsOf` ([Backups](/docs/guides/backups)).
 - **One owner for checkpoints.** Litestream when it is attached, the writer otherwise.
 - **Migrations.** Numbered files, applied by `user_version`, one transaction each. Two branches never use one number for different files.
 
