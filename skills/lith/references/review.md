@@ -234,6 +234,11 @@ pattern matches.
   edge.ClientKey(r)`, or one address holds every place under `MaxStreams`
   with idle streams, and keeps the budget's compressed tiers while later
   pages go out uncompressed (`Options.MaxStreamsPerClient`, 16).
+- A view that many people watch is one view, keyed by what it shows, with
+  what is personal in the tab's own view: the hub then renders and compresses
+  it once for all of them (`references/performance.md`). Look for a tab or
+  session id in the key of a view whose HTML is the same for everyone, and for
+  a `WriteTick` that adds to every frame.
 - An action that stores tab state checks that the tab's stream is open
   (`live.Hub.HasStream`, or the session that opened it) before the command:
   otherwise each made-up tab id is a row.
@@ -282,6 +287,9 @@ pattern matches.
 
 - Backups: Litestream with a restore check, or `VACUUM INTO` on a timer. A `cp`
   of a WAL database is not a backup.
+- The key on the server can delete the replica. Data that must survive a stolen
+  key needs a bucket with Object Lock or versioning, a second key that may
+  only read versions, and one rehearsed restore with `Config.AsOf`.
 - One owner for checkpoints: Litestream when it is attached, else the writer.
 - Migrations: numbered files, `user_version`, one transaction each; two trees
   must never reuse a number for different contents.

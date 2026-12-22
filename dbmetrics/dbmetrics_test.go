@@ -328,3 +328,61 @@ func TestRegister(t *testing.T) {
 		t.Errorf("exec observations through the registered driver = %d, want 1", n)
 	}
 }
+
+// TestRowsScanStraight checks that database/sql finds the driver's
+// ScanColumn through the wrapper and that values come out as without it.
+func TestRowsScanStraight(t *testing.T) {
+	rec := &recorder{}
+	db := open(t, dbmetrics.Options{Observer: rec})
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	const query = "SELECT 7, 2.5, 'text', x'0102', NULL, 1 UNION ALL SELECT -9, 0.0, '', x'', 'set', 0"
+	if err := conn.Raw(func(dc any) error {
+		rows, err := dc.(driver.QueryerContext).QueryContext(t.Context(), query, nil)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if _, ok := rows.(driver.RowsColumnScanner); !ok {
+			t.Errorf("%T hides the driver's ScanColumn", rows)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec.take()
+
+	rows, err := conn.QueryContext(t.Context(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var (
+			n    int
+			f    float64
+			s    string
+			b    []byte
+			null sql.NullString
+			ok   bool
+		)
+		if err := rows.Scan(&n, &f, &s, &b, &null, &ok); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%d %g %q %x %v %t", n, f, s, b, null, ok))
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`7 2.5 "text" 0102 { false} true`, `-9 0 ""  {set true} false`}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if n := rec.count(dbmetrics.OpQuery); n != 1 {
+		t.Errorf("%d queries recorded, want 1", n)
+	}
+}

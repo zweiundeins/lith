@@ -393,7 +393,11 @@ func (r *recorder) rows(query string, dr driver.Rows, err error, elapsed time.Du
 		}
 		return nil, err
 	}
-	return &rows{Rows: dr, query: query, rec: r, elapsed: elapsed}, nil
+	timed := rows{Rows: dr, query: query, rec: r, elapsed: elapsed}
+	if sc, ok := dr.(driver.RowsColumnScanner); ok {
+		return &scanRows{timed, sc}, nil
+	}
+	return &timed, nil
 }
 
 type rows struct {
@@ -411,6 +415,7 @@ var (
 	_ driver.RowsColumnTypeNullable         = (*rows)(nil)
 	_ driver.RowsColumnTypePrecisionScale   = (*rows)(nil)
 	_ driver.RowsNextResultSet              = (*rows)(nil)
+	_ driver.RowsColumnScanner              = (*scanRows)(nil)
 )
 
 func (r *rows) Next(dest []driver.Value) error {
@@ -418,6 +423,25 @@ func (r *rows) Next(dest []driver.Value) error {
 	err := r.Rows.Next(dest)
 	r.elapsed += time.Since(start)
 	return err
+}
+
+// scanRows are rows of a driver that scans straight into the caller's
+// variables, which database/sql finds only on the rows it gets. A query's
+// time leaves out those scans: a clock around each would cost more than most.
+type scanRows struct {
+	rows
+	sc driver.RowsColumnScanner
+}
+
+func (r *scanRows) NextRow() error {
+	start := time.Now()
+	err := r.sc.NextRow()
+	r.elapsed += time.Since(start)
+	return err
+}
+
+func (r *scanRows) ScanColumn(ctx driver.ScanContext, i int, dest any) error {
+	return r.sc.ScanColumn(ctx, i, dest)
 }
 
 func (r *rows) Close() error {
