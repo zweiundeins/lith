@@ -1,12 +1,12 @@
 ---
 title: Datastar notes
 headline: Datastar 1.0.5 notes: symptoms, causes and fixes
-summary: The Datastar behaviours that cost the lith projects time, each with what you see, why it happens, and what to do. Written against Datastar 1.0.5, the version the template and this site vendor.
+summary: The Datastar behaviours that cost the lith projects time, each with what you see, why it happens, and what to do. Written against Datastar 1.0.5, the version the template and this site serve.
 description: Datastar 1.0.5 behaviours that cost the lith projects time, in attributes, signals and morphs: what you see, why it happens, and what to do about it.
 order: 4
 ---
 
-The template and this site serve Starbase's patched build of Datastar 1.0.5, with Rocket, which lith ships in `github.com/zweiundeins/lith/datastar`. Most of what follows is plain Datastar behaviour that surprised someone; a few notes are about how a lith page uses it.
+lith ships two builds of Datastar 1.0.5 in `github.com/zweiundeins/lith/datastar`: the plain release, which the template serves, and Starbase's patched build with Rocket, which this site serves for its Starbase components. Most of what follows is plain Datastar behaviour that surprised someone; a few notes are about how a lith page uses it.
 
 ## Attributes
 
@@ -116,7 +116,15 @@ The template and this site serve Starbase's patched build of Datastar 1.0.5, wit
 
 **Cause.** Up to 1.0.4, Datastar's morph is not re-entrant, and a Rocket component renders while it is being connected. Elements with ids that hold Rocket components, and repeat or move, set off a morph inside a morph.
 
-**Fix.** Use Datastar 1.0.5 or later, where every morph keeps its own state and a nested one gives the outer one its state back ([#1209](https://github.com/starfederation/datastar/issues/1209)). The template and this site serve Starbase's build of 1.0.5.
+**Fix.** Use Datastar 1.0.5 or later, where every morph keeps its own state and a nested one gives the outer one its state back ([#1209](https://github.com/starfederation/datastar/issues/1209)). Both builds that lith ships are 1.0.5.
+
+### A Rocket component does not load on the plain build
+
+**Symptom.** A Starbase component stays an empty, unknown element, and the console says that the module `'datastar'` does not provide an export named `rocket`.
+
+**Cause.** The template serves `datastar.PlainJS()`, the plain Datastar release, which has no Rocket. A component's bundle imports `rocket` from `'datastar'`, which the page's import map points at that file.
+
+**Fix.** Serve `datastar.JS()` in place of `datastar.PlainJS()`: [Static files](/docs/guides/edge#static-files) shows the line. Load one of the two, never both: each is a Datastar of its own, with its own signals.
 
 ### Expressions on many repeated elements cost every frame
 

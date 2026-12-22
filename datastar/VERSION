@@ -1,11 +1,23 @@
-Starbase's patched Datastar build: Datastar v1.0.5 with Rocket and the two
-patches in Starbase's patches/rocket (0002: observeProps hears an attribute
-write that decodes the same, upstream #1223; 0013: an element patch sends each
-Rocket host one scope event, upstream #1248), from
+Two builds of Datastar v1.0.5. Datastar: MIT, Copyright © Star Federation,
+github.com/starfederation/datastar.
+
+datastar-rocket.js is Starbase's patched build: Datastar v1.0.5 with Rocket and
+the two patches in Starbase's patches/rocket (0002: observeProps hears an
+attribute write that decodes the same, upstream #1223; 0013: an element patch
+sends each Rocket host one scope event, upstream #1248), from
 github.com/zweiundeins/starbase at commit 846b62d97c773cbc412e0120c133a8691de753b7,
-static/vendor/datastar-rocket.js. lith's template and site serve it from here.
+static/vendor/datastar-rocket.js. lith's site serves it from here.
 Update: copy that file from a newer Starbase commit, and change this one and
 Version and Integrity in datastar.go.
-Datastar: MIT, github.com/starfederation/datastar.
+
+datastar.js is the upstream release, without Rocket and unpatched:
+bundles/datastar.js of github.com/starfederation/datastar at tag v1.0.5, commit
+fb03989a5fbb5584d15198e1a4bac151a848ef08, byte for byte. lith's template serves
+it from here.
+Update: copy that file from the tag of a newer release, compare it with
+cdn.jsdelivr.net/gh/starfederation/datastar@<tag>/bundles/datastar.js, and
+change this one and PlainVersion and PlainIntegrity in datastar.go. Both builds
+stay on the same release.
 
 datastar-rocket.js	72886 bytes	sha384-AfXVdZ/qxhMEHK4Nz/pJT6jl9xm3HGMBLBtC9yRuU5A7AQtXHYC0x6ap034vDqBV
+datastar.js	35673 bytes	sha384-I5ZBss7tGk4woQRId7UUph5fK/sRNd610VQSd68g7pwCBr4VnUB9GwSvBez2roGF

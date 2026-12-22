@@ -295,7 +295,7 @@ func TestSlowLink(t *testing.T) {
 // TestNewestFrame checks that the page loads lith's newest-frame.js after
 // Datastar, with an import map that maps 'datastar' to Datastar's URL, and
 // turns it on on its body, which posts /pace when the plugin reports
-// that the page fell behind; the plugin and lith's Datastar build, both
+// that the page fell behind; the plugin and the plain Datastar release, both
 // minified builds, go out as lith ships them, under their content's hash,
 // immutable.
 func TestNewestFrame(t *testing.T) {
@@ -307,7 +307,7 @@ func TestNewestFrame(t *testing.T) {
 	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	page := string(b)
-	m := regexp.MustCompile(`<script type="importmap" nonce="[^"]*">(.*?)</script>\s*<script type="module" src="(/static/vendor/datastar-rocket\.[0-9a-f]{12}\.js)"></script>\s*<script type="module" src="(/static/lith/newest-frame\.[0-9a-f]{12}\.js)"></script>`).FindStringSubmatch(page)
+	m := regexp.MustCompile(`<script type="importmap" nonce="[^"]*">(.*?)</script>\s*<script type="module" src="(/static/vendor/datastar\.[0-9a-f]{12}\.js)"></script>\s*<script type="module" src="(/static/lith/newest-frame\.[0-9a-f]{12}\.js)"></script>`).FindStringSubmatch(page)
 	if m == nil || !strings.Contains(page, `<body data-newest-frame data-on:newest-frame-behind="@post(&#39;/pace?tab=&#39; + $_tab, {requestCancellation: &#39;disabled&#39;})">`) {
 		t.Fatalf("the page does not load newest-frame.js after Datastar, or does not turn it on:\n%s", page)
 	}
@@ -322,7 +322,7 @@ func TestNewestFrame(t *testing.T) {
 	for _, f := range []struct {
 		url  string
 		want []byte
-	}{{m[2], datastar.JS()}, {m[3], written}} {
+	}{{m[2], datastar.PlainJS()}, {m[3], written}} {
 		res, err := http.Get(base + f.url)
 		if err != nil {
 			t.Fatal(err)

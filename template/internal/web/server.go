@@ -67,7 +67,7 @@ func New(db *sqlite.DB, w *writer.Writer, hub *live.Hub, log *slog.Logger, dev b
 	if err != nil {
 		return nil, err
 	}
-	static.Add("vendor/datastar-rocket.js", datastar.JS())
+	static.Add("vendor/datastar.js", datastar.PlainJS())
 	// lith's newest-frame.js, which the page loads after Datastar.
 	js, err := fs.ReadFile(live.Scripts, live.NewestFrame)
 	if err != nil {
@@ -76,7 +76,7 @@ func New(db *sqlite.DB, w *writer.Writer, hub *live.Hub, log *slog.Logger, dev b
 	static.Add("lith/"+live.NewestFrame, js)
 	return &Server{
 		db: db, w: w, hub: hub, log: log, static: static,
-		assets:    static.Version("style.css", "vendor/datastar-rocket.js", "lith/"+live.NewestFrame),
+		assets:    static.Version("style.css", "vendor/datastar.js", "lith/"+live.NewestFrame),
 		limit:     edge.NewLimiter(0.5, 5),  // per client address: five signatures at once, then one every two seconds
 		paceAddrs: edge.NewLimiter(4, 20),   // per client address: a few people's tabs
 		paces:     edge.NewLimiter(1, 5),    // per session: a page reports every 3 s at most
@@ -118,7 +118,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 			Assets:      s.assets,
 			Nonce:       edge.Nonce(ctx),
 			CSS:         s.static.URL("style.css"),
-			JS:          s.static.URL("vendor/datastar-rocket.js"),
+			JS:          s.static.URL("vendor/datastar.js"),
 			NewestFrame: s.static.URL("lith/" + live.NewestFrame),
 			Entries:     list,
 			Total:       total,

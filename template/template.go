@@ -23,8 +23,8 @@ var FS embed.FS
 // Deprecated: Use datastar.Version.
 const DatastarVersion = datastar.Version
 
-// Datastar returns datastar.JS(), the build the template serves. An
-// app that calls it embeds the build, not FS.
+// Datastar returns datastar.JS(), the build with Rocket, which the template
+// served up to lith v0.5.14. An app that calls it embeds the build, not FS.
 //
 // Deprecated: Use datastar.JS.
 func Datastar() []byte { return datastar.JS() }
