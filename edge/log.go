@@ -3,6 +3,7 @@ package edge
 import (
 	"cmp"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -206,6 +207,9 @@ func (rw *recorder) Write(p []byte) (int, error) {
 	rw.bytes += int64(n)
 	return n, err
 }
+
+// ReadFrom copies as compressWriter's does.
+func (rw *recorder) ReadFrom(r io.Reader) (int64, error) { return copyPooled(rw, r) }
 
 func (rw *recorder) Flush() { rw.FlushError() }
 

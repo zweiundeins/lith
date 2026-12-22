@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -320,6 +323,85 @@ func serveStatic(s *Static, path string, header ...string) *httptest.ResponseRec
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	return w
+}
+
+// staticChain is a Static with a script and an image behind the middleware
+// that wraps a response.
+func staticChain(t testing.TB, log *slog.Logger) (h http.Handler, js, png string, files fstest.MapFS) {
+	next := uint64(1)
+	noise := make([]byte, 200<<10)
+	for i := range noise {
+		next = next*6364136223846793005 + 1442695040888963407
+		noise[i] = byte(next >> 56)
+	}
+	files = fstest.MapFS{"app.js": {Data: []byte("// " + hex.EncodeToString(noise))}, "a.png": {Data: noise}}
+	s, err := NewStatic(files, "/static/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-s.warmed
+	return LogRequests(log, Recover(log, Compress(s))), s.URL("app.js"), s.URL("a.png"), files
+}
+
+// The copy of a file's body to the response allocates no buffer, and the log
+// still counts its bytes.
+func TestStaticCopiesWithoutABuffer(t *testing.T) {
+	h, js, png, files := staticChain(t, slog.New(slog.DiscardHandler))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	br, _ := Precompress(files["app.js"].Data)
+	for _, c := range []struct {
+		url  string
+		want []byte
+	}{{js, br}, {png, files["a.png"].Data}} {
+		r, _ := http.NewRequest("GET", srv.URL+c.url, nil)
+		r.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 200 || !bytes.Equal(got, c.want) || res.ContentLength != int64(len(c.want)) {
+			t.Errorf("%s: %d, %d bytes, Content-Length %d, %v; want %d bytes", c.url, res.StatusCode, len(got), res.ContentLength, err, len(c.want))
+		}
+
+		w := &discard{http.Header{}}
+		rec := &recorder{ResponseWriter: w}
+		h.ServeHTTP(rec, r)
+		if rec.status != 200 || rec.bytes != int64(len(c.want)) {
+			t.Errorf("%s: noted %d, %d bytes; want %d", c.url, rec.status, rec.bytes, len(c.want))
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		const n = 50
+		for range n {
+			clear(w.h)
+			h.ServeHTTP(w, r)
+		}
+		runtime.ReadMemStats(&after)
+		if per := (after.TotalAlloc - before.TotalAlloc) / n; per > 16<<10 {
+			t.Errorf("%s: %d KiB allocated per request", c.url, per>>10)
+		}
+	}
+}
+
+// BenchmarkStatic serves a precompressed script and an image behind the
+// middleware.
+func BenchmarkStatic(b *testing.B) {
+	h, js, png, _ := staticChain(b, slog.New(slog.DiscardHandler))
+	for name, url := range map[string]string{"js": js, "png": png} {
+		b.Run(name, func(b *testing.B) {
+			r := httptest.NewRequest("GET", url, nil)
+			r.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+			w := &discard{http.Header{}}
+			b.ReportAllocs()
+			for b.Loop() {
+				clear(w.h)
+				h.ServeHTTP(w, r)
+			}
+		})
+	}
 }
 
 func TestStaticAdd(t *testing.T) {

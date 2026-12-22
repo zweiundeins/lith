@@ -88,6 +88,20 @@ func (c *compressWriter) Write(p []byte) (int, error) {
 	return c.w.Write(p)
 }
 
+// ReadFrom is what io.Copy, and so http.ServeContent, calls: it writes
+// through a pooled buffer instead of one allocated for each response.
+func (c *compressWriter) ReadFrom(r io.Reader) (int64, error) { return copyPooled(c, r) }
+
+var copyBufs = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
+// copyPooled copies r to w's Write. net/http's own ReadFrom would allocate
+// a buffer for a body that is no file.
+func copyPooled(w io.Writer, r io.Reader) (int64, error) {
+	buf := copyBufs.Get().(*[32 << 10]byte)
+	defer copyBufs.Put(buf)
+	return io.CopyBuffer(struct{ io.Writer }{w}, r, buf[:])
+}
+
 func (c *compressWriter) Flush() { c.FlushError() }
 
 func (c *compressWriter) FlushError() error {
