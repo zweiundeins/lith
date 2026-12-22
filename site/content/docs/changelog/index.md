@@ -10,9 +10,11 @@ Until 1.0, a minor release may change the API; its entry says what to change in 
 
 ## Unreleased
 
+Nothing to change in an app.
+
 - `live`: from eight zstd streams of one `[]byte` view on, each new frame is compressed once for all of them. 1,000 viewers of one view take about 0.9 cores instead of 2.7, and 22 KB of heap each instead of 1.7 MB. A stream shares while it writes only that view's frames, and compresses for itself otherwise. There is no option to set. Next to a view of 1 MB, the slowest 1% of updates take 1 to 3 ms longer.
 - `sse`: a stream whose client left gives its encoder to the next one, brotli's too. Each navigation or lost connection dropped about 1.7 MB of zstd buffers, which the next stream allocated again: 1,000 streams reconnecting every 4 seconds peak at 637 MB resident instead of 2,158 and take 0.06 cores instead of 0.20.
-- `sqlite`: Views and queries on `R` cost less. Rows scan straight into the caller's variables, and a read connection keeps its BEGIN and ROLLBACK prepared: a View that reads 200 rows takes 154 µs instead of 205, and six parallel Views of one row each 2.0 µs instead of 3.5. A driver wrapped by `dbmetrics` works as before.
+- `sqlite`: Views and queries on `R` cost less. Rows scan straight into the caller's variables, and a read connection keeps its BEGIN and ROLLBACK prepared: a View that reads 200 rows takes 154 µs instead of 205, and six parallel Views of one row each 2.0 µs instead of 3.5. `dbmetrics` passes the faster scan through: with its wrapper, a list of 200 rows takes 163 µs instead of 244.
 - `events`: a replay of 10,000 events takes 23% less time and 68% fewer bytes.
 - `writer`: an idle writer wakes nothing. With a database per tenant, its watch for slow commands took about 20 µs of CPU per tenant and second.
 - `edge`: a static file takes 29% less CPU, since its body goes through a pooled buffer.
