@@ -137,6 +137,16 @@ const (
 	// DefaultLocalL0Retention is Litestream's own: how long a WAL segment
 	// stays in the local directory after it reached the replica.
 	DefaultLocalL0Retention = litestream.DefaultL0Retention
+
+	// DefaultMonitorInterval is Litestream's own.
+	DefaultMonitorInterval = litestream.DefaultMonitorInterval
+)
+
+// The bounds of Config.MonitorInterval: a shorter one costs CPU and gains
+// little, since the replica uploads once a second at most.
+const (
+	minMonitorInterval = 100 * time.Millisecond
+	maxMonitorInterval = time.Minute
 )
 
 var (
@@ -193,6 +203,17 @@ type Config struct {
 	// does the newest, which Litestream reads.
 	LocalL0Retention time.Duration
 
+	// MonitorInterval is how often Litestream checks an attached database for
+	// new commits, an idle one too; zero means DefaultMonitorInterval (1 s),
+	// and New takes 100 ms to 1 minute. A longer one saves CPU where hundreds
+	// of databases sit idle. Commits then reach the replica up to that much
+	// later, plus about a second and the upload, so a server lost with its
+	// disk loses that many more seconds of writes. A killed process whose
+	// disk survives loses none: the next Attach uploads them. One WAL segment
+	// holds the commits of one interval, so a restore to a moment lands up to
+	// an interval before it.
+	MonitorInterval time.Duration
+
 	// PurgeSettle is how long PurgeReplica waits after its deletes before
 	// it lists an S3 replica again, deleting what the listing shows, and
 	// between two more listings while one shows objects. Zero means
@@ -210,9 +231,9 @@ type Config struct {
 // ConfigFromEnv reads a Config from the environment variables prefix plus
 // BUCKET, ENDPOINT, REGION, ACCESS_KEY_ID, SECRET_ACCESS_KEY,
 // FORCE_PATH_STYLE and CONTENT_MD5 (bools), DIR, PREFIX, RETENTION,
-// SNAPSHOT_INTERVAL, SNAPSHOT_TIMEOUT, LOCAL_L0_RETENTION and PURGE_SETTLE
-// (durations such as 720h). With prefix "BACKUP_" the bucket is
-// BACKUP_BUCKET.
+// SNAPSHOT_INTERVAL, SNAPSHOT_TIMEOUT, LOCAL_L0_RETENTION, MONITOR_INTERVAL
+// and PURGE_SETTLE (durations such as 720h). With prefix "BACKUP_" the
+// bucket is BACKUP_BUCKET.
 func ConfigFromEnv(prefix string) (Config, error) {
 	env := func(k string) string { return os.Getenv(prefix + k) }
 	cfg := Config{
@@ -238,7 +259,7 @@ func ConfigFromEnv(prefix string) (Config, error) {
 	for _, d := range []struct {
 		key string
 		dst *time.Duration
-	}{{"RETENTION", &cfg.RetentionWindow}, {"SNAPSHOT_INTERVAL", &cfg.SnapshotInterval}, {"SNAPSHOT_TIMEOUT", &cfg.SnapshotTimeout}, {"LOCAL_L0_RETENTION", &cfg.LocalL0Retention}, {"PURGE_SETTLE", &cfg.PurgeSettle}} {
+	}{{"RETENTION", &cfg.RetentionWindow}, {"SNAPSHOT_INTERVAL", &cfg.SnapshotInterval}, {"SNAPSHOT_TIMEOUT", &cfg.SnapshotTimeout}, {"LOCAL_L0_RETENTION", &cfg.LocalL0Retention}, {"MONITOR_INTERVAL", &cfg.MonitorInterval}, {"PURGE_SETTLE", &cfg.PurgeSettle}} {
 		if v := env(d.key); v != "" {
 			if *d.dst, err = time.ParseDuration(v); err != nil {
 				return Config{}, fmt.Errorf("backup: %s%s: %w", prefix, d.key, err)
@@ -309,6 +330,8 @@ func New(cfg Config) (*Manager, error) {
 		return nil, errors.New("backup: set Bucket or Dir, not both")
 	case cfg.RetentionWindow < 0 || cfg.SnapshotInterval < 0 || cfg.SnapshotTimeout < 0 || cfg.LocalL0Retention < 0 || cfg.PurgeSettle < 0:
 		return nil, errors.New("backup: negative retention window, snapshot interval, snapshot timeout, local L0 retention or purge settle")
+	case cfg.MonitorInterval != 0 && (cfg.MonitorInterval < minMonitorInterval || cfg.MonitorInterval > maxMonitorInterval):
+		return nil, fmt.Errorf("backup: monitor interval %v is not between %v and %v", cfg.MonitorInterval, minMonitorInterval, maxMonitorInterval)
 	case checkPrefix(cfg.Prefix) != nil:
 		return nil, checkPrefix(cfg.Prefix)
 	}
@@ -638,6 +661,7 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 	db.SetLogger(slog.New(prunedHandler{m.log.Handler()}).With("replica", name))
 	client, deletes := countDeletes(m.newClient(name))
 	db.Replica = litestream.NewReplicaWithClient(db, client)
+	db.MonitorInterval = orDefault(m.cfg.MonitorInterval, DefaultMonitorInterval)
 	if m.tuneDB != nil {
 		m.tuneDB(db)
 	}
@@ -777,10 +801,15 @@ func walFrames(db *litestream.DB) (int64, error) {
 
 // ReplicaStatus is the state of one attached replica, read from memory.
 type ReplicaStatus struct {
-	Name       string
-	Path       string
-	LastSyncAt time.Time // zero until the first sync
-	TXID       string    // replicated position, "" until known
+	Name string
+	Path string
+	TXID string // replicated position, "" until known
+
+	// LastSyncAt is when the replica last held everything Litestream had
+	// read from the database, zero until the first sync. It moves on every
+	// few seconds, also while the database is idle and between the checks of
+	// Config.MonitorInterval.
+	LastSyncAt time.Time
 
 	LastVerifyAt time.Time // zero until VerifyRestore ran
 	VerifyOK     bool      // the last VerifyRestore restored and passed integrity_check

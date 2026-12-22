@@ -1559,6 +1559,12 @@ go runner.Run(runCtx) // cancel runCtx before w.Close()
   outage still grows the directory: alert on
   `<ns>_backup_replica_local_l0_bytes{replica}` (also `_local_l0_files`,
   `_local_l0_removed_total`) or on the disk.
+- Litestream checks every attached database once a second, idle ones too.
+  `Config.MonitorInterval` (`<prefix>MONITOR_INTERVAL`, 100 ms to 1 min)
+  of 5 s halves the idle CPU (256 tenants: 5.3% of a core to 2.4%); a
+  server lost with its disk then loses up to 5 s of writes and the upload
+  instead of 1, and `RestoreAt` lands up to 5 s early. Leave it at 1 s
+  below a few hundred databases.
 - A replica with Litestream v0.3 generations restores through Litestream's
   own restore (newer format wins). A restore to a moment after a gap in the
   WAL segments fails rather than return the older state. A killed

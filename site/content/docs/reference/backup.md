@@ -51,6 +51,9 @@ const (
 	// DefaultLocalL0Retention is Litestream's own: how long a WAL segment
 	// stays in the local directory after it reached the replica.
 	DefaultLocalL0Retention = litestream.DefaultL0Retention
+
+	// DefaultMonitorInterval is Litestream's own.
+	DefaultMonitorInterval = litestream.DefaultMonitorInterval
 )
 ```
 
@@ -138,6 +141,17 @@ type Config struct {
 	// does the newest, which Litestream reads.
 	LocalL0Retention time.Duration
 
+	// MonitorInterval is how often Litestream checks an attached database for
+	// new commits, an idle one too; zero means DefaultMonitorInterval (1 s),
+	// and New takes 100 ms to 1 minute. A longer one saves CPU where hundreds
+	// of databases sit idle. Commits then reach the replica up to that much
+	// later, plus about a second and the upload, so a server lost with its
+	// disk loses that many more seconds of writes. A killed process whose
+	// disk survives loses none: the next Attach uploads them. One WAL segment
+	// holds the commits of one interval, so a restore to a moment lands up to
+	// an interval before it.
+	MonitorInterval time.Duration
+
 	// PurgeSettle is how long PurgeReplica waits after its deletes before
 	// it lists an S3 replica again, deleting what the listing shows, and
 	// between two more listings while one shows objects. Zero means
@@ -161,7 +175,7 @@ Config says where replicas go: set Bucket for S3, or Dir for a local directory (
 func ConfigFromEnv(prefix string) (Config, error)
 ```
 
-ConfigFromEnv reads a Config from the environment variables prefix plus BUCKET, ENDPOINT, REGION, ACCESS\_KEY\_ID, SECRET\_ACCESS\_KEY, FORCE\_PATH\_STYLE and CONTENT\_MD5 (bools), DIR, PREFIX, RETENTION, SNAPSHOT\_INTERVAL, SNAPSHOT\_TIMEOUT, LOCAL\_L0\_RETENTION and PURGE\_SETTLE (durations such as 720h). With prefix "BACKUP\_" the bucket is BACKUP\_BUCKET.
+ConfigFromEnv reads a Config from the environment variables prefix plus BUCKET, ENDPOINT, REGION, ACCESS\_KEY\_ID, SECRET\_ACCESS\_KEY, FORCE\_PATH\_STYLE and CONTENT\_MD5 (bools), DIR, PREFIX, RETENTION, SNAPSHOT\_INTERVAL, SNAPSHOT\_TIMEOUT, LOCAL\_L0\_RETENTION, MONITOR\_INTERVAL and PURGE\_SETTLE (durations such as 720h). With prefix "BACKUP\_" the bucket is BACKUP\_BUCKET.
 
 ### type MaintenanceOptions {#MaintenanceOptions}
 
@@ -400,10 +414,15 @@ WALAutocheckpoint is the value for PRAGMA wal\_autocheckpoint on the application
 
 ```go
 type ReplicaStatus struct {
-	Name       string
-	Path       string
-	LastSyncAt time.Time // zero until the first sync
-	TXID       string    // replicated position, "" until known
+	Name string
+	Path string
+	TXID string // replicated position, "" until known
+
+	// LastSyncAt is when the replica last held everything Litestream had
+	// read from the database, zero until the first sync. It moves on every
+	// few seconds, also while the database is idle and between the checks of
+	// Config.MonitorInterval.
+	LastSyncAt time.Time
 
 	LastVerifyAt time.Time // zero until VerifyRestore ran
 	VerifyOK     bool      // the last VerifyRestore restored and passed integrity_check
