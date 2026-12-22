@@ -205,45 +205,34 @@ func TestChromiumDecodesFrames(t *testing.T) {
 	})
 	mux.HandleFunc("GET /stream/group", func(w http.ResponseWriter, r *http.Request) {
 		o := Options{ZstdWindow: 23} // the largest a browser takes
-		g := share.New(o)
-		defer g.Close()
+		g := share.New(o, 1, 2)
 		s, err := Open(w, r, o)
 		if err != nil {
 			fail("group: %v", err)
 			return
 		}
 		defer s.Close()
-		if err := s.Write(chromiumEvent("group", 0)); err != nil || !await("group", chromiumEvent("group", 0)) {
-			return
-		}
-		for i := 1; i < 14; i++ {
+		n := uint64(0)
+		for i := range 14 {
 			e := chromiumEvent("group", i)
+			var err error
 			switch i {
 			case 5, 9: // the stream's own, which ends the group's frame
-				if err := s.Write(e); err != nil || !await("group", e) {
-					fail("group: event %d: %v", i, err)
-					return
-				}
-				continue
-			case 12: // a heartbeat signal of the group
-				if ok, err := share.Beat(s, g.Compress(false, nil, e)); !ok || err != nil || !await("group", e) {
-					fail("group: heartbeat: %v %v", ok, err)
-					return
-				}
-				continue
+				err = s.Write(e)
+			case 3: // a heartbeat of the group
+				_, err = share.Beat(s, time.Nanosecond, func() []byte { return e })
+			default:
+				n++
+				share.Offer(s, g, n, e)
+				err = s.Write(e)
 			}
-			f := g.Compress(i == 1 || i == 7 || i == 10, e)
-			share.Offer(s, e, f)
-			if err := s.Write(e); err != nil || !await("group", e) {
+			if err != nil || !await("group", e) {
 				fail("group: event %d: %v", i, err)
 				return
 			}
-			if _, in := share.Wrote(s); in != (i != 6) {
-				fail("group: event %d went out shared: %v", i, in)
-			} else if in { // an empty block, between two events
-				if err := s.Ping(silence); err != nil {
-					fail("group: %v", err)
-				}
+			// After an event of its own it writes two of the view's alone.
+			if own := i == 0 || i >= 5 && i <= 7 || i >= 9 && i <= 11; s.open == own {
+				fail("group: event %d went out shared: %v", i, s.open)
 			}
 		}
 	})

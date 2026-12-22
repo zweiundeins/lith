@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zweiundeins/lith/internal/share"
 	"github.com/zweiundeins/lith/internal/txctx"
 )
 
@@ -84,9 +83,6 @@ func (h *Hub) loop(ctx context.Context, ws []*worker) {
 		next := h.due(time.Now())
 		idle := len(h.dirty) == 0
 		h.mu.Unlock()
-		if at := h.beatGroups(t, time.Now()); next.IsZero() || !at.IsZero() && at.Before(next) {
-			next = at
-		}
 		if idle {
 			if held {
 				at := quiet.Add(h.releaseAfter)
@@ -171,9 +167,6 @@ type tick struct {
 	next   atomic.Int64 // the queue: index of the next view to render
 	wg     sync.WaitGroup
 
-	shared  []packed  // the new frames of views that have a group, or may start one
-	beats   []*view   // the views with a group, for its heartbeats
-	beatAt  time.Time // when the groups' next heartbeat is due
 	streams []*stream // the streams with offers (stream.offers), in the order of their first
 	seq     uint64    // the tick's number among those that render (Hub.started)
 
@@ -189,7 +182,7 @@ type tick struct {
 type offer struct {
 	w *watch
 	f any
-	p *share.Frame // f compressed for the view's group, or nil
+	n uint64 // watch.n
 }
 
 // run renders the dirty views and publishes their frames. It reports
@@ -346,12 +339,14 @@ func (h *Hub) publish(t *tick, starved bool) {
 		}
 		if !same {
 			v.frame, v.size, v.sum = nil, -1, t.sums[i]
+			v.n++
 			if b, ok := f.([]byte); ok {
 				v.size = len(b)
-				if int(v.shared.streams.Load()) >= h.groupEnd() {
-					t.shared = append(t.shared, packed{v, b})
-				}
 			}
+		}
+		n := v.n
+		if same {
+			n = 0
 		}
 		owed := false
 		for _, w := range v.watches {
@@ -364,7 +359,7 @@ func (h *Hub) publish(t *tick, starved bool) {
 				if len(w.s.offers) == 0 {
 					t.streams = append(t.streams, w.s)
 				}
-				w.s.offers = append(w.s.offers, offer{w: w, f: f})
+				w.s.offers = append(w.s.offers, offer{w, f, n})
 			}
 		}
 		v.owed = owed
@@ -383,16 +378,13 @@ func (h *Hub) publish(t *tick, starved bool) {
 	h.mu.Unlock()
 	h.sse.Budget.Hold(booked)
 
-	for _, p := range t.shared {
-		h.pack(t, p)
-	}
 	for _, s := range t.streams {
 		s.mu.Lock()
 		for _, o := range s.offers {
 			if o.w.next != nil {
 				h.dropped.Add(1)
 			}
-			o.w.next, o.w.packed = o.f, o.w.v.shared.newest
+			o.w.next, o.w.n = o.f, o.n
 		}
 		// The notices that waited for this tick, in the same write as its
 		// frames.
@@ -406,11 +398,6 @@ func (h *Hub) publish(t *tick, starved bool) {
 	}
 	clear(t.streams)
 	t.streams = t.streams[:0]
-	for _, p := range t.shared {
-		p.v.shared.newest = nil
-	}
-	clear(t.shared)
-	t.shared = t.shared[:0]
 	h.mu.Lock()
 	h.release(t.seq)
 	h.mu.Unlock()

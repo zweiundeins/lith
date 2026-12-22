@@ -43,7 +43,6 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/zweiundeins/lith/internal/share"
 	"github.com/zweiundeins/lith/internal/shutdown"
 )
 
@@ -144,12 +143,7 @@ type Stream struct {
 	accepts  string    // the coding the client takes, whatever the budget gave
 	up       *mover    // the stream's place among its budget's movers, from Upgrade
 
-	// The group whose zstd frame the client's decoder is in, nil while the
-	// stream compresses for itself, and the last of its frames it wrote.
-	// Such a stream is asleep: it has no encoder.
-	group   share.Group
-	seq     uint64
-	offered offered
+	member // the encoder it shares with other streams; it has none then
 
 	mu      sync.Mutex
 	writing bool      // a write is under way
@@ -305,11 +299,27 @@ func (s *Stream) Write(events ...[]byte) error {
 	if n == 0 {
 		return nil
 	}
-	if s.offered.take(events) {
-		if ok, err := s.writeShared(s.offered.frame, s.offered.src); ok {
-			return err
-		}
+	o := s.offer
+	s.offer = offer{}
+	if !o.is(events) {
+		s.leave()
+		return s.write(events, n)
 	}
+	if ok, err := s.writeShared(o); ok {
+		return err
+	}
+	if s.epoch != 0 {
+		s.leave()
+	}
+	err := s.write(events, n)
+	if err == nil {
+		s.wroteAlone(o)
+	}
+	return err
+}
+
+// write is Write for the n bytes of events, with the stream's own encoder.
+func (s *Stream) write(events [][]byte, n int) error {
 	if s.ctx.Err() != nil {
 		return s.ended()
 	}
@@ -482,6 +492,7 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 	if s.stop == nil {
 		return nil
 	}
+	s.leave()
 	var err error
 	if s.err == nil && (s.ctx.Err() == nil || s.byServer()) {
 		s.mu.Lock()
@@ -509,7 +520,7 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 			if err == nil && s.buf.Len() > 0 {
 				err = s.send(s.buf.Bytes())
 			}
-		} else if n > 0 || s.group != nil {
+		} else if n > 0 || s.open {
 			s.in += int64(n)
 			if s.asleep {
 				err = s.send(rawFrame(events, n)...)
@@ -529,7 +540,7 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 	}
 	s.stop()
 	s.stop = nil
-	s.enc, s.group = nil, nil
+	s.enc, s.offer = nil, offer{}
 	s.buf = bytes.Buffer{}
 	if s.err == nil {
 		s.err = ErrClosed
@@ -545,11 +556,11 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 // handler, and loses its stream instead, which retry 'error' reopens.
 const endTimeout = 250 * time.Millisecond
 
-// send writes chunks of the stream's own to the client. A stream in a
-// group's zstd frame ends that frame first, and so leaves the group.
+// send writes chunks of the stream's own to the client, after the end of a
+// group's zstd frame if the client's decoder is in one.
 func (s *Stream) send(chunks ...[]byte) error {
-	if s.group != nil {
-		s.group = nil
+	if s.open {
+		s.open = false
 		chunks = append([][]byte{endFrame}, chunks...)
 	}
 	return s.transmit(chunks...)

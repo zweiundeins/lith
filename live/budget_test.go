@@ -617,7 +617,7 @@ func TestLateClientKeepsCompression(t *testing.T) {
 		frame := int64(len(f.([]byte)))
 		b := sse.NewBudget(sse.BudgetOptions{Limit: frame + 8<<10 + 4*zstdNeed})
 		h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour, MaxStreamsPerClient: perClient, SSE: sse.Options{Budget: b}})
-		h.groupMin = math.MaxInt // each stream compresses for itself
+		h.shareMin = math.MaxInt // each stream compresses for itself
 		var open []*client
 		sent := int64(0)
 		round := func() {

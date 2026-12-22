@@ -54,13 +54,12 @@
 // to no stream, and a stream that joins gets a frame rendered in the next
 // tick. A frame that is not []byte has no hash, and the hub keeps it.
 //
-// A view that eight or more zstd streams watch compresses each new
-// []byte frame once, and those streams send the same bytes. A stream does
-// so while it writes that view's every frame, each alone and unchanged. A
-// frame of another view, a notice, an acknowledgement, a tailored write
-// or a missed frame makes it compress for itself again, with an encoder
-// of its own, for its next 100 frames of the view or more. Nothing a
-// stream writes besides reaches the others.
+// The zstd streams that watch one view, eight or more, share an encoder:
+// the first that needs a new []byte frame compresses it for all. A stream
+// shares while it writes that view's every frame, each alone and unchanged.
+// A frame of another view, a notice, an acknowledgement, a tailored write
+// or a missed frame makes it compress for itself, for its next 100 frames
+// of the view or more. Nothing a stream writes besides reaches the others.
 package live
 
 import (
@@ -349,10 +348,8 @@ type Hub struct {
 	log           *slog.Logger
 	onTick        func(time.Duration)
 	sse           sse.Options
-	groupMin      int // the constants of group.go, which tests change
-	restartAfter  int
-	rejoinAfter   int
-	groups        atomic.Int32  // views with a group
+	shareMin      int // share.New's, which tests change
+	shareEvery    int
 	sampleFor     time.Duration // how long tick durations are sampled after an overrun
 
 	done    context.Context // ends when the hub stops
@@ -438,7 +435,8 @@ type view struct {
 	// guarded by Hub.mu.
 	adopt func(ctx context.Context, tx *sql.Tx) (any, error)
 
-	shared sharedView
+	group share.Group // of the streams that share an encoder for its frames
+	n     uint64      // counts its new frames; guarded by Hub.mu
 }
 
 // watch is one stream watching one view.
@@ -449,15 +447,10 @@ type watch struct {
 	owed bool      // lacks the view's newest frame: joined while the hub kept none, or the pump dropped it as stale; guarded by Hub.mu
 	skip uint64    // a fresh watch takes no frame of this tick, which was rendering when it joined; guarded by Hub.mu
 	next any       // the newest frame not sent yet, guarded by s.mu
+	n    uint64    // next is the view's n-th frame, 0 for one that not every watch gets; guarded by s.mu
 	gone bool      // unwatched, guarded by s.mu
 	sent time.Time // when the stream last took a frame of the view, with Spec.Slow; guarded by s.mu
 	done bool      // owed when a render of the view ended without a frame, which failed or returned nil; guarded by s.mu
-
-	// packed is next as the view's group compressed it, or alone a heartbeat
-	// of the group. joined: the stream is in step with the group. Guarded by
-	// s.mu.
-	packed *share.Frame
-	joined bool
 }
 
 type stream struct {
@@ -589,9 +582,8 @@ func New(o Options) *Hub {
 		log:           o.Log,
 		onTick:        o.OnTick,
 		sse:           o.SSE,
-		groupMin:      groupMin,
-		restartAfter:  restartAfter,
-		rejoinAfter:   rejoinAfter,
+		shareMin:      8,
+		shareEvery:    100,
 		sampleFor:     20 * time.Second,
 		done:          done,
 		stop:          stop,
@@ -809,7 +801,7 @@ func (h *Hub) Unwatch(streamID, key string) bool {
 	w := s.watches[i]
 	marked := h.drop(w)
 	s.mu.Lock()
-	w.gone, w.next, w.packed = true, nil, nil
+	w.gone, w.next = true, nil
 	s.watches = slices.Delete(s.watches, i, i+1)
 	for j, o := range s.held {
 		if o.waits && o.view == key {
@@ -818,7 +810,6 @@ func (h *Hub) Unwatch(streamID, key string) bool {
 	}
 	s.mu.Unlock()
 	h.mu.Unlock()
-	s.poke() // it leaves the view's group
 	if marked {
 		h.poke()
 	}
@@ -948,7 +939,7 @@ func (h *Hub) watch(s *stream, def View) bool {
 	marked, fresh := false, false
 	v := h.views[def.Key]
 	if v == nil {
-		v = &view{key: def.Key, topics: slices.Clone(def.Topics), render: def.Render, every: def.Every, presence: def.Presence, size: -1}
+		v = &view{key: def.Key, topics: slices.Clone(def.Topics), render: def.Render, every: def.Every, presence: def.Presence, size: -1, group: share.New(h.sse, h.shareMin, h.shareEvery)}
 		h.views[v.key] = v
 		for _, t := range v.topics {
 			h.subscribe(v, t)

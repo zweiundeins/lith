@@ -42,7 +42,7 @@ func boardOf(key string, rows int, version *atomic.Int64) View {
 	})
 }
 
-// inGroup is how many streams are in step with the view's group.
+// inGroup is how many streams share the encoder of the view key.
 func (h *Hub) inGroup(key string) int {
 	h.mu.Lock()
 	v := h.views[key]
@@ -50,9 +50,8 @@ func (h *Hub) inGroup(key string) int {
 	if v == nil {
 		return 0
 	}
-	v.shared.mu.Lock()
-	defer v.shared.mu.Unlock()
-	return v.shared.joined
+	n, _ := v.group.Streams()
+	return n
 }
 
 // whole decodes a body that must end cleanly.
@@ -83,7 +82,7 @@ func TestGroupMatchesUnshared(t *testing.T) {
 	run := func(min int) (bodies [tabs]string, wire int) {
 		b := sse.NewBudget(sse.BudgetOptions{Limit: 256 << 20})
 		h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour, SSE: sse.Options{Budget: b}})
-		h.groupMin = min
+		h.shareMin = min
 		var board atomic.Int64
 		var own [tabs]atomic.Int64
 		var cs [tabs]*client
@@ -127,7 +126,7 @@ func TestGroupMatchesUnshared(t *testing.T) {
 		if n := h.inGroup("board"); min == 1 && n != tabs-6 {
 			t.Errorf("%d of %d tabs are in the group after 6 wrote something else", n, tabs)
 		}
-		for range 2*rejoinAfter + 10 {
+		for range 2*h.shareEvery + 10 {
 			change()
 		}
 		if n := h.inGroup("board"); min == 1 && n != tabs {
@@ -142,9 +141,6 @@ func TestGroupMatchesUnshared(t *testing.T) {
 			}
 			bodies[i] = out
 			wire += len(c.bytes())
-		}
-		if n := h.groups.Load(); n != 0 {
-			t.Errorf("%d groups are left without a stream", n)
 		}
 		if st := b.Stats(); st.Reserved != 0 {
 			t.Errorf("the budget at the end: %+v", st)
@@ -162,7 +158,7 @@ func TestGroupMatchesUnshared(t *testing.T) {
 }
 
 // groupBeats matches the heartbeats of both kinds.
-var groupBeats = regexp.MustCompile(`(?m)^:.*\n\n|^event: datastar-patch-signals\ndata: signals \{"_ping":(\d+)\}\n\n`)
+var groupBeats = regexp.MustCompile(`(?m)^: ?\n\n|^event: datastar-patch-signals\ndata: signals \{"_ping":(\d+)\}\n\n`)
 
 // told is what a stream's WriteTick was given to write: what a stream
 // without a group delivers.
@@ -205,7 +201,7 @@ func groupStorm(t *testing.T, seed uint64, rounds int) {
 	o.SSE = sse.Options{Budget: sse.NewBudget(sse.BudgetOptions{Limit: limit, Refuse: limit == 64<<20 && pick(0.5)}),
 		ZstdWindow: 15 + r.IntN(6), ZstdLowMemory: pick(0.5), WriteTimeout: 200 * time.Millisecond}
 	h := New(o)
-	h.groupMin, h.restartAfter, h.rejoinAfter = 1+r.IntN(4), 1+r.IntN(20), 1+r.IntN(8)
+	h.shareMin, h.shareEvery = 1+r.IntN(4), 1+r.IntN(20)
 	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan error, 1)
 	go func() { ran <- h.Run(ctx) }()
@@ -387,9 +383,6 @@ func groupStorm(t *testing.T, seed uint64, rounds int) {
 		tb.ends = tb.ends && !tb.c.broke()
 		check(tb)
 	}
-	if n := h.groups.Load(); n != 0 {
-		t.Errorf("%d groups are left", n)
-	}
 	if st := h.Budget().Stats(); st.Reserved != 0 {
 		t.Errorf("the budget at the end: %+v", st)
 	}
@@ -426,7 +419,7 @@ func (c *client) broke() bool {
 func TestGroupHeartbeatSignal(t *testing.T) {
 	const every = 40 * time.Millisecond
 	h := start(t, Options{Tick: time.Millisecond, Heartbeat: every, HeartbeatSignal: "_ping"})
-	h.groupMin = 2
+	h.shareMin = 2
 	var version atomic.Int64
 	var cs []*client
 	for range 4 {
@@ -462,7 +455,7 @@ func TestGroupHeartbeatSignal(t *testing.T) {
 // A comment heartbeat keeps a quiet stream open and in its group.
 func TestGroupHeartbeatComment(t *testing.T) {
 	h := start(t, Options{Tick: time.Millisecond, Heartbeat: 5 * time.Millisecond})
-	h.groupMin = 1
+	h.shareMin = 1
 	var version atomic.Int64
 	c := serve(h, Spec{Views: []View{boardOf("a", 50, &version)}}, sse.Zstd)
 	waitFor(t, "the first frame", func() bool { return h.Stats().FramesSent == 1 })
@@ -477,25 +470,36 @@ func TestGroupHeartbeatComment(t *testing.T) {
 	version.Add(1)
 	h.Changed([]string{"a"})
 	waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == 3 })
-	c.leave(t)
-	if n := h.groups.Load(); n != 0 {
-		t.Errorf("%d groups without a stream", n)
-	}
 }
 
-// Unwatch takes a stream out of the view's group, whose encoder goes with
-// its last stream although the stream stays open.
+// A stream that no longer watches the view leaves its group by the second
+// heartbeat after the view's next frame, and gets nothing of the view.
 func TestGroupUnwatch(t *testing.T) {
-	h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour})
-	h.groupMin = 1
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: 10 * time.Millisecond, HeartbeatSignal: "_ping"})
+	h.shareMin = 2
 	var version atomic.Int64
-	serve(h, Spec{ID: "t", Views: []View{boardOf("a", 50, &version)}}, sse.Zstd)
-	waitFor(t, "the first frame", func() bool { return h.Stats().FramesSent == 1 })
-	version.Add(1)
-	h.Changed([]string{"a"})
-	waitFor(t, "the group", func() bool { return h.inGroup("a") == 1 })
-	h.Unwatch("t", "a")
-	waitFor(t, "the group's end", func() bool { return h.groups.Load() == 0 })
+	var cs []*client
+	for i := range 2 {
+		cs = append(cs, serve(h, Spec{ID: strconv.Itoa(i), Views: []View{boardOf("a", 50, &version)}}, sse.Zstd))
+	}
+	waitFor(t, "the first frame", func() bool { return h.Stats().FramesSent == 2 })
+	change := func() {
+		version.Add(1)
+		h.Changed([]string{"a"})
+	}
+	change()
+	waitFor(t, "the group", func() bool { return h.inGroup("a") == 2 })
+	h.Unwatch("0", "a")
+	change()
+	waitFor(t, "the group without it", func() bool { return h.inGroup("a") == 1 })
+	h.stop()
+	for i, c := range cs {
+		c.returned(t)
+		out, err := whole(sse.Zstd, c.bytes())
+		if n := strings.Count(out, `id="a"`); err != nil || n != 2+i {
+			t.Errorf("stream %d got %d frames of the view, want %d: %v", i, n, 2+i, err)
+		}
+	}
 }
 
 // With Options.Hibernate, a view that rests holds no encoder, and its next
@@ -505,7 +509,7 @@ func TestGroupHibernates(t *testing.T) {
 		b := sse.NewBudget(sse.BudgetOptions{Limit: 64 << 20})
 		h := start(t, Options{Tick: time.Millisecond, Heartbeat: 30 * time.Millisecond, HeartbeatSignal: signal,
 			Hibernate: 100 * time.Millisecond, HibernateFirst: 5 * time.Millisecond, SSE: sse.Options{Budget: b}})
-		h.groupMin = 4
+		h.shareMin = 4
 		var version atomic.Int64
 		var cs []*client
 		for range 5 {
@@ -523,7 +527,7 @@ func TestGroupHibernates(t *testing.T) {
 		change()
 		waitFor(t, "the group", func() bool { return h.inGroup("a") == 5 })
 		for range 3 {
-			waitFor(t, "the group's rest", func() bool { return h.groups.Load() == 0 })
+			waitFor(t, "the group's rest", func() bool { return h.inGroup("a") == 0 })
 			if st := b.Stats(); st.Streams["zstd asleep"] != 5 || st.Frames > 64<<10 {
 				t.Errorf("the budget while the view rests: %+v", st)
 			}
@@ -538,6 +542,212 @@ func TestGroupHibernates(t *testing.T) {
 			if n := strings.Count(out, `id="a"`); err != nil || n != 5 {
 				t.Errorf("a stream got %d of 5 frames: %v", n, err)
 			}
+		}
+	}
+}
+
+// Streams that no zstd encoder serves neither make a group nor count
+// towards one.
+func TestGroupIsZstdOnly(t *testing.T) {
+	for _, coding := range []string{sse.Brotli, sse.Gzip, ""} {
+		b := sse.NewBudget(sse.BudgetOptions{Limit: 256 << 20})
+		h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour, SSE: sse.Options{Budget: b}})
+		var version atomic.Int64
+		v := boardOf("a", 50, &version)
+		for i := range 15 {
+			if i < 7 {
+				serve(h, Spec{Views: []View{v}}, sse.Zstd)
+			} else {
+				serve(h, Spec{Views: []View{v}}, coding)
+			}
+		}
+		sent := int64(15)
+		waitFor(t, "the streams", func() bool { return h.Stats().FramesSent == sent })
+		for range 5 {
+			version.Add(1)
+			h.Changed([]string{"a"})
+			sent += 15
+			waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == sent })
+		}
+		h.mu.Lock()
+		g := h.views["a"].group
+		h.mu.Unlock()
+		if joined, waiting := g.Streams(); joined != 0 || waiting != 7 {
+			t.Errorf("%q: %d streams share an encoder and %d wait, want 7 that wait", coding, joined, waiting)
+		}
+	}
+}
+
+// A client that opens streams over and over costs the others few frames
+// without history.
+func TestGroupChurn(t *testing.T) {
+	const frames = 200
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour, MaxStreamsPerClient: 16})
+	var version atomic.Int64
+	r := rand.New(rand.NewPCG(1, 1))
+	words := make([]string, 3000)
+	for i := range words {
+		words[i] = fmt.Sprintf("%x", r.Uint64())
+	}
+	body := strings.Join(words, " ")
+	v := text("a", []string{"a"}, func(context.Context, *sql.Tx) (string, error) {
+		return body + fmt.Sprint(version.Load()), nil
+	})
+	var others, mine []*client
+	for range 12 {
+		others = append(others, serve(h, Spec{Views: []View{v}}, sse.Zstd))
+	}
+	sent := int64(12)
+	settle := func() {
+		waitFor(t, "the frames", func() bool { return h.Stats().FramesSent == sent })
+		time.Sleep(time.Millisecond)
+	}
+	settle()
+	before := len(others[0].bytes())
+	for range frames {
+		for _, c := range mine {
+			c.leave(t)
+		}
+		mine = mine[:0]
+		for range 14 {
+			mine = append(mine, serve(h, Spec{Client: "one", Views: []View{v}}, sse.Zstd))
+		}
+		sent += 14
+		settle()
+		version.Add(1)
+		h.Changed([]string{"a"})
+		sent += 26
+		settle()
+	}
+	got := len(others[0].bytes()) - before
+	t.Logf("%d KB in %d frames of %d KB", got>>10, frames, len(body)>>10)
+	if got > 12*len(body) {
+		t.Errorf("%d bytes in %d frames of %d bytes: too many without history", got, frames, len(body))
+	}
+}
+
+// A tick longer than the heartbeat takes no stream out of its group.
+func TestGroupSurvivesASlowTick(t *testing.T) {
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: 40 * time.Millisecond, HeartbeatSignal: "_ping"})
+	var version atomic.Int64
+	var slow atomic.Bool
+	var cs []*client
+	for range 12 {
+		cs = append(cs, serve(h, Spec{Views: []View{boardOf("a", 50, &version)}}, sse.Zstd))
+	}
+	serve(h, Spec{Views: []View{text("slow", []string{"slow"}, func(context.Context, *sql.Tx) (string, error) {
+		if slow.Load() {
+			time.Sleep(300 * time.Millisecond)
+		}
+		return time.Now().String(), nil
+	})}}, "")
+	waitFor(t, "the streams", func() bool { return h.Stats().FramesSent == 13 })
+	version.Add(1)
+	h.Changed([]string{"a"})
+	waitFor(t, "the group", func() bool { return h.inGroup("a") == 12 })
+	pings := func() int { return len(groupBeats.FindAllString(string(unzstd(t, cs[0].bytes())), -1)) }
+	before := pings()
+	slow.Store(true)
+	h.Changed([]string{"slow"})
+	time.Sleep(300 * time.Millisecond)
+	if n := h.inGroup("a"); n != 12 {
+		t.Errorf("%d of 12 streams are in the group after a slow tick", n)
+	}
+	if n := pings() - before; n < 3 {
+		t.Errorf("%d heartbeats during a tick of seven", n)
+	}
+}
+
+// The hub's loop compresses nothing: a view whose streams wait for a slot
+// to compress holds up no other view.
+func TestGroupHoldsUpNoOtherView(t *testing.T) {
+	slots := make(chan struct{}, 1)
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour, SSE: sse.Options{Compress: slots}})
+	h.shareMin = 2
+	var big, small atomic.Int64
+	for range 4 {
+		serve(h, Spec{Views: []View{boardOf("big", 2000, &big)}}, sse.Zstd)
+	}
+	probe := serve(h, Spec{Views: []View{boardOf("small", 1, &small)}}, "")
+	waitFor(t, "the streams", func() bool { return h.Stats().FramesSent == 5 })
+	big.Add(1)
+	h.Changed([]string{"big"})
+	waitFor(t, "the group", func() bool { return h.inGroup("big") == 4 })
+	waitFor(t, "a free slot", func() bool { return len(slots) == 0 })
+	slots <- struct{}{}
+	for range 3 {
+		big.Add(1)
+		n := small.Add(1)
+		h.Changed([]string{"big", "small"})
+		waitFor(t, "the small view", func() bool { return strings.Contains(string(probe.bytes()), fmt.Sprintf("<b>%d</b>", n)) })
+	}
+	<-slots
+}
+
+// A stream that has left its group sends heartbeats of its own.
+func TestGroupLeaverHeartbeats(t *testing.T) {
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: 20 * time.Millisecond, HeartbeatSignal: "_ping"})
+	h.shareMin = 2
+	var version atomic.Int64
+	var cs []*client
+	for i := range 3 {
+		cs = append(cs, serve(h, Spec{ID: strconv.Itoa(i), Views: []View{boardOf("a", 50, &version)}}, sse.Zstd))
+	}
+	waitFor(t, "the streams", func() bool { return h.Stats().FramesSent == 3 })
+	version.Add(1)
+	h.Changed([]string{"a"})
+	waitFor(t, "the group", func() bool { return h.inGroup("a") == 3 })
+	h.Notify("0", "note", sse.PatchSignals([]byte(`{"note":1}`), false))
+	waitFor(t, "a stream to leave", func() bool { return h.inGroup("a") == 2 })
+	pings := func() int { return len(groupBeats.FindAllString(string(unzstd(t, cs[0].bytes())), -1)) }
+	before := pings()
+	waitFor(t, "its heartbeats", func() bool { return pings() >= before+3 })
+	if n := h.inGroup("a"); n != 2 {
+		t.Errorf("%d streams are in the group", n)
+	}
+}
+
+// A stream that comes late shares within shareEvery frames, and with a
+// crowd that comes at once much sooner.
+func TestGroupTakesLateStreams(t *testing.T) {
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour})
+	var version atomic.Int64
+	sent, open := int64(0), 0
+	join := func(n int) {
+		for range n {
+			serve(h, Spec{Views: []View{boardOf("a", 50, &version)}}, sse.Zstd)
+		}
+		open += n
+		sent += int64(n)
+		waitFor(t, "the streams", func() bool { return h.Stats().FramesSent == sent })
+		time.Sleep(time.Millisecond)
+	}
+	change := func() {
+		version.Add(1)
+		h.Changed([]string{"a"})
+		sent += int64(open)
+		waitFor(t, "the frames", func() bool { return h.Stats().FramesSent == sent })
+		time.Sleep(time.Millisecond)
+	}
+	all := func() (frames int) {
+		for h.inGroup("a") != open && frames < 1000 {
+			change()
+			frames++
+		}
+		return frames
+	}
+	join(8)
+	for range 6 {
+		change()
+		join(5)
+	}
+	if n := all(); n > 40 {
+		t.Errorf("a crowd that comes at once shares after %d frames", n)
+	}
+	for range 5 {
+		join(1)
+		if n := all(); n > h.shareEvery {
+			t.Errorf("a late stream shares after %d frames", n)
 		}
 	}
 }

@@ -25,11 +25,16 @@ func (s *Stream) Hibernate() error {
 	if s.err != nil {
 		return s.err
 	}
-	if s.encoding != Zstd || s.asleep {
+	if s.encoding != Zstd || s.asleep && s.epoch == 0 {
 		return nil
 	}
 	if s.ctx.Err() != nil {
 		return s.ended()
+	}
+	if g := s.group; s.epoch != 0 { // back with the group's next zstd frame
+		s.leave()
+		s.wait(g)
+		return s.send()
 	}
 	err := s.giveBack()
 	if err != nil {
@@ -80,12 +85,10 @@ func (s *Stream) Ping(events ...[]byte) error {
 	if s.ctx.Err() != nil {
 		return s.ended()
 	}
-	s.in += int64(n)
-	if s.group != nil && len(events) == 1 && bytes.Equal(events[0], silence) {
-		// The page can't tell a comment from no event, and the stream stays
-		// in its group.
-		return s.transmit(emptyBlock)
+	if s.epoch != 0 {
+		s.leave()
 	}
+	s.in += int64(n)
 	return s.send(rawFrame(events, n)...)
 }
 

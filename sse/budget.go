@@ -185,13 +185,12 @@ type BudgetStats struct {
 	// Reserved is what the open streams hold: their tiers, 32 KiB each
 	// besides, and Frames.
 	Reserved int64
-	Frames   int64 // booked through Hold: the frames a live hub keeps, and the encoders it shares among streams
+	Frames   int64 // booked through Hold: the frames a live hub keeps, and the encoders its streams share
 	// Streams counts the open streams by what they hold: a tier such as
 	// "zstd 2^19", "zstd 2^17 low memory" or "br q4 2^18"; "zstd asleep"
 	// for zstd streams without an encoder (before their first write,
 	// hibernating, sharing a live hub's, or, without Refuse, waiting for
-	// room); "identity" for
-	// streams that go out uncompressed.
+	// room); "identity" for streams that go out uncompressed.
 	Streams  map[string]int
 	Refused  int64 // streams turned away since NewBudget
 	Reopened int64 // streams asked to open again for a better tier (Stream.Upgrade)
@@ -642,31 +641,40 @@ func (b *Budget) open(coding string, o Options, seen *int64) (t tier, user, pick
 	return t, user, pick, true
 }
 
-// group picks the tier of an encoder that many streams share, whose
-// largest frame is n bytes, and books it as Hold does, in place of own:
-// the largest window that fits what is left, else the smallest that holds
-// the frame, even past the limit, since the streams that share it hold no
-// encoder of their own.
-func (b *Budget) group(own tier, o Options, n int) (tier, bool) {
+// group picks and books the tier of the encoder that g's streams share, as
+// a zstd stream of its own would get it, or, unless start is set, the
+// present one while that holds g's frame and the budget wants none smaller.
+// With Refuse it is the least that holds the frame, and covered, what the
+// budget keeps booked for one of the streams while it has no encoder, pays
+// for it: a group never costs a stream its place.
+func (b *Budget) group(g *group, start bool, covered int64) (tier, bool) {
 	b.mu.Lock()
-	fit, last := b.menu(Zstd, o, n)
-	left := b.limit - b.reserved + own.heap
-	t := last
-	if len(fit) > 0 {
-		t = fit[len(fit)-1]
+	defer b.mu.Unlock()
+	book := func(n int64) {
+		g.booked += n
+		b.held += n
+		b.reserved += n
 	}
-	for _, c := range fit {
-		if b.limit == 0 || c.heap <= left {
-			t = c
-			break
-		}
+	was := g.booked
+	book(-was)
+	t := b.least(Zstd, g.opt, g.frame)
+	ok := t.coding != ""
+	if !b.refuse {
+		covered = 0
+		t, ok = b.pickZstd(g.opt, g.frame, tier{})
 	}
-	b.mu.Unlock()
-	if t.coding == "" {
-		return own, false
+	g.seen = b.starved.Load()
+	if ok && !start && t.heap >= g.tier.heap && g.tier.holds(g.frame) {
+		t = g.tier
+		covered = t.heap - was
 	}
-	b.Hold(t.heap - own.heap)
-	return t, true
+	if ok {
+		book(max(0, t.heap-covered))
+	}
+	if g.booked < was {
+		b.free()
+	}
+	return t, ok
 }
 
 // first picks the tier of a brotli stream that holds t, what Open

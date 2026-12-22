@@ -2,6 +2,9 @@ package sse
 
 import (
 	"bytes"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -9,117 +12,287 @@ import (
 )
 
 func init() {
-	share.New = func(o any) share.Group { return newGroup(o.(Options)) }
-	share.Offer = func(st any, src []byte, f *share.Frame) { st.(*Stream).offer(src, f) }
-	share.Wrote = func(st any) (alone, shared bool) { return st.(*Stream).wrote() }
-	share.Beat = func(st any, f *share.Frame) (bool, error) { return st.(*Stream).writeShared(f, nil) }
+	share.New = func(o any, min, every int) share.Group {
+		return &group{opt: o.(Options), min: min, every: every, epoch: 1}
+	}
+	share.Offer = func(st any, g share.Group, n uint64, src []byte) {
+		s := st.(*Stream)
+		s.offer = offer{n: n, src: src}
+		s.offer.group, _ = g.(*group)
+	}
+	share.Beat = func(st any, every time.Duration, event func() []byte) (time.Duration, error) {
+		return st.(*Stream).beat(every, event)
+	}
 }
 
-// A zstd stream refers back to what its decoder has seen, so streams can
-// send the same compressed bytes only while their decoders hold the same
-// history. A group is one zstd stream that many clients read. A client
-// takes it up where the group begins a zstd frame, which refers to nothing
-// before, and from then on its stream sends each of the group's parts, in
-// order and without a gap. Any other write leaves the group: the stream
-// ends the group's zstd frame for its client (endFrame) and goes on in
-// frames of its own. So nothing of one stream enters the group's history,
-// and the group's parts never follow bytes the group doesn't know.
-
-var (
-	// endFrame ends an open zstd frame: a raw block of no bytes, marked as
-	// the last (RFC 8878, 3.1.1.2). The groups' frames have no checksum.
-	endFrame = []byte{0x01, 0x00, 0x00}
-	// emptyBlock is a raw block of no bytes that isn't the last. The
-	// decoder keeps its history as it is.
-	emptyBlock = []byte{0x00, 0x00, 0x00}
-	// silence is the event of a heartbeat that the page never sees.
-	silence = Comment("")
-)
-
-// maxRun bounds share.Frame.Run.
-const maxRun = 4
-
-// group compresses frames once for many streams (share.Group).
+// group is one zstd stream that many clients read: an encoder and the last
+// parts it made. A client takes it up at a part that begins a zstd frame,
+// which refers to nothing before, and its stream then sends each later part
+// in order. The first stream that needs a part makes it. Any other write
+// takes the stream out: it ends the group's zstd frame for its client
+// (endFrame) and goes on in frames of its own. So nothing of one stream
+// enters the group's history, and the group's parts never follow bytes the
+// group doesn't know.
 type group struct {
 	opt   Options
-	zstd  zstdKey
-	enc   *zstd.Encoder // nil until the first frame, and once closed
-	tier  tier          // what the group holds of its budget
-	frame int           // the largest frame, in bytes of events
-	buf   bytes.Buffer
-	seq   uint64
-	run   []share.Part // since the view's newest frame, which comes first
+	min   int // the streams it takes to start
+	every int // the most frames between two zstd frames while streams wait
+
+	mu      sync.Mutex // held while a part is made
+	joined  int        // the streams in step
+	waiting int        // those that take up the next zstd frame
+
+	enc    *zstd.Encoder // nil while no stream is in step
+	zstd   zstdKey
+	tier   tier
+	booked int64  // held of the budget
+	seen   int64  // Budget.starved when it picked its tier
+	epoch  uint64 // counts the encoders; a stream is in step with one of them
+	frame  int    // the largest part, in bytes of events
+	buf    bytes.Buffer
+	log    []part // the newest logSize parts
+	seq    uint64 // of the newest part
+	last   uint64 // the view's newest frame in a part
+	began  uint64 // the view's frame that began the zstd frame
+	gap    uint64 // frames from there until the next may begin
+	beat   time.Time
 }
 
-func newGroup(o Options) *group { return &group{opt: o} }
+const logSize = 4
 
-func (g *group) Compress(start bool, src []byte, more ...[]byte) *share.Frame {
-	n := len(src)
-	for _, e := range more {
-		n += len(e)
+// part is the compressed form of one frame of the view or one heartbeat.
+type part struct {
+	seq    uint64
+	n      uint64 // the view's frame, 0 for a heartbeat
+	start  bool   // begins a zstd frame
+	bytes  []byte
+	events int // bytes of events
+}
+
+// member is a stream's side of a group. A stream is in step with, or waits
+// for, one group at most.
+type member struct {
+	group *group
+	epoch uint64 // the group's when the stream joined, 0 while it waits
+	seq   uint64 // the last part it sent
+	open  bool   // its client's decoder is in a group's zstd frame
+	late  bool   // its last heartbeat was left out, since a frame was due
+	offer offer
+
+	// The frames of one view it wrote in a row, alone and none missed, the
+	// last of them, and how many it takes before it waits for the group.
+	of        *group
+	last      uint64
+	run, need int
+}
+
+// offer is a view's frame that the stream's next write may be.
+type offer struct {
+	group *group
+	n     uint64
+	src   []byte
+}
+
+// is reports whether events are the frame itself: its very bytes, not ones
+// that look the same.
+func (o offer) is(events [][]byte) bool {
+	return len(o.src) > 0 && len(events) == 1 && len(events[0]) == len(o.src) && &events[0][0] == &o.src[0]
+}
+
+// endFrame ends an open zstd frame: a raw block of no bytes, marked as the
+// last (RFC 8878, 3.1.1.2). The groups' frames have no checksum.
+var endFrame = []byte{0x01, 0x00, 0x00}
+
+func (g *group) Streams() (joined, waiting int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.joined, g.waiting
+}
+
+// writeShared sends the frame o as its group compressed it. It reports
+// false when the stream has to compress it itself.
+func (s *Stream) writeShared(o offer) (bool, error) {
+	if s.group == nil || s.group != o.group || o.n == 0 {
+		return false, nil
 	}
-	if n > g.frame {
-		g.frame = n
-		if b := g.opt.Budget; b != nil && g.enc != nil && b.short(g.tier, Zstd, g.opt, n) {
-			start = true // for a window that holds the frame
+	if s.ctx.Err() != nil {
+		return true, s.ended()
+	}
+	own, parts, err := s.group.take(s, o)
+	switch {
+	case err != nil:
+		return true, s.fail(err)
+	case len(parts) > 0:
+		return true, s.sendParts(own, parts)
+	case len(own) > 0: // it gave its encoder up for nothing
+		if err := s.transmit(own); err != nil {
+			return true, err
 		}
 	}
+	return false, nil
+}
+
+// sendParts sends own, the end of the stream's own zstd frame, and parts.
+func (s *Stream) sendParts(own []byte, parts []part) error {
+	chunks := make([][]byte, 0, 1+logSize)
+	if parts[0].start && s.open {
+		chunks = append(chunks, endFrame)
+	} else if len(own) > 0 {
+		chunks = append(chunks, own)
+	}
+	for _, p := range parts {
+		s.in += int64(p.events)
+		s.frame = max(s.frame, p.events)
+		chunks = append(chunks, p.bytes)
+	}
+	s.open, s.late, s.seq = true, false, parts[len(parts)-1].seq
+	err := s.transmit(chunks...)
+	s.buf = bytes.Buffer{}
+	return err
+}
+
+// take returns the parts that bring s to the frame o, which it makes if no
+// stream has yet, and none when s cannot take them: it lacks a part before,
+// or another frame of the view lies between. own is the end of the zstd
+// frame of s itself, whose encoder it has then given back.
+func (g *group) take(s *Stream, o offer) (own []byte, parts []part, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	in := s.epoch == g.epoch
+	i := slices.IndexFunc(g.log, func(p part) bool { return p.n == o.n })
+	if i < 0 {
+		start := g.joined+g.waiting >= g.min
+		if g.enc != nil {
+			start = g.waiting > 0 && o.n-g.began >= g.gap
+		}
+		if o.n <= g.last || !start && !(in && g.beatsAfter(s.seq) == g.seq) {
+			return nil, nil, nil
+		}
+		if start {
+			if own, err = s.yield(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if ok, err := g.add(s, start, o.n, o.src); !ok {
+			return own, nil, err
+		}
+		i = len(g.log) - 1
+	}
+	p := g.log[i]
+	switch {
+	case p.start && (in || i == len(g.log)-1):
+		// A stream that joins behind a heartbeat could get it after a newer
+		// one of its own.
+		parts = g.log[i : i+1]
+	case in && s.seq < p.seq && g.beatsAfter(s.seq) == p.seq-1:
+		parts = g.log[i-int(p.seq-s.seq)+1 : i+1]
+	default:
+		return own, nil, nil
+	}
+	if !in {
+		if own == nil {
+			if own, err = s.yield(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if s.epoch == 0 {
+			g.waiting--
+		}
+		g.joined++
+		s.epoch = g.epoch
+	}
+	return own, slices.Clone(parts), nil
+}
+
+// beatsAfter is the last of the heartbeats that directly follow the part
+// seq, or seq itself.
+func (g *group) beatsAfter(seq uint64) uint64 {
+	for _, p := range g.log {
+		if p.seq == seq+1 && p.n == 0 {
+			seq++
+		}
+	}
+	return seq
+}
+
+// yield gives the stream's encoder back, if it has one, and returns the end
+// of its zstd frame.
+func (s *Stream) yield() ([]byte, error) {
+	if s.asleep {
+		return nil, nil
+	}
+	err := s.giveBack()
+	return s.buf.Bytes(), err
+}
+
+// add makes a part of src, the view's frame n or, when n is 0, a heartbeat,
+// for the stream s. It reports false when the group has no encoder for it.
+func (g *group) add(s *Stream, start bool, n uint64, src []byte) (ok bool, err error) {
+	if c := g.opt.Compress; c != nil {
+		select {
+		case c <- struct{}{}:
+			defer func() { <-c }()
+		case <-s.ctx.Done():
+			return false, s.ended()
+		}
+	}
+	defer func() {
+		if !ok { // also when the encoder panics: no one takes it again
+			g.enc = nil
+			g.close()
+		}
+	}()
 	g.buf.Reset()
-	if start || g.enc == nil {
-		start = true
-		if !g.begin() {
-			return nil
+	if n > 0 {
+		if start, err = g.fit(s, start, len(src)); err != nil || g.enc == nil {
+			return false, err
 		}
-	}
-	if err := feed(g.enc, src, more); err != nil {
-		g.Close()
-		return nil
-	}
-	g.seq++
-	p := share.Part{Src: src, Start: start, Bytes: bytes.Clone(g.buf.Bytes()), Events: n}
-	// A stream that lacks the view's frame before this one has missed it.
-	run := g.run
-	if src != nil && len(run) > 0 && run[0].Src != nil {
-		run = run[1:]
 	}
 	if start {
-		run = nil
+		// 1, 2, 4 and so on frames apart, up to every: a crowd that comes at
+		// once is soon in step, and streams that keep coming cost the others
+		// few frames without history.
+		if len(g.log) == 0 || n-g.began >= 2*uint64(g.every) {
+			g.gap = 0
+		}
+		g.began, g.gap = n, min(max(1, 2*g.gap), uint64(g.every))
 	}
-	run = append(run[:len(run):len(run)], p)
-	f := &share.Frame{Group: g, Seq: g.seq, Run: run[max(0, len(run)-maxRun):]}
-	g.run = f.Run
-	if src != nil {
-		g.run = run[len(run)-1:]
+	if _, err := g.enc.Write(src); err != nil {
+		return false, err
 	}
-	return f
+	if err := g.enc.Flush(); err != nil {
+		return false, err
+	}
+	g.seq++
+	g.last = max(g.last, n)
+	if len(g.log) == logSize {
+		g.log = slices.Delete(g.log, 0, 1)
+	}
+	g.log = append(g.log, part{g.seq, n, start, bytes.Clone(g.buf.Bytes()), len(src)})
+	return true, nil
 }
 
-// feed compresses src and more together and flushes them.
-func feed(enc *zstd.Encoder, src []byte, more [][]byte) error {
-	if _, err := enc.Write(src); err != nil {
-		return err
-	}
-	for _, e := range more {
-		if _, err := enc.Write(e); err != nil {
-			return err
+// fit readies the encoder for a frame of n bytes. It begins a zstd frame if
+// start says so, and when the frame outgrows the window or the budget wants
+// a smaller one, and leaves no encoder when the budget has no room.
+func (g *group) fit(s *Stream, start bool, n int) (bool, error) {
+	k := zstdKey{g.opt.ZstdLevel, g.opt.ZstdWindow, g.opt.ZstdLowMemory}
+	grew := n > g.frame
+	g.frame = max(g.frame, n)
+	if b := g.opt.Budget; b != nil {
+		if start || grew && !g.tier.holds(n) || b.starved.Load() != g.seen {
+			t, ok := b.group(g, start, s.tier.heap)
+			if !ok {
+				g.close()
+				return false, nil
+			}
+			start = start || t != g.tier
+			g.tier = t
 		}
+		k.window, k.lowMem = g.tier.window, g.tier.lowMem
 	}
-	return enc.Flush()
-}
-
-// begin starts a zstd frame, with an encoder of the tier the budget gives
-// the group's largest frame.
-func (g *group) begin() bool {
-	o := g.opt
-	k := zstdKey{o.ZstdLevel, o.ZstdWindow, o.ZstdLowMemory}
-	if b := o.Budget; b != nil {
-		t, ok := b.group(g.tier, o, g.frame)
-		if !ok {
-			g.Close()
-			return false
-		}
-		g.tier = t
-		k.window, k.lowMem = t.window, t.lowMem
+	if !start {
+		return false, nil
 	}
 	if k.level == 0 {
 		k.level = zstd.SpeedFastest
@@ -127,127 +300,128 @@ func (g *group) begin() bool {
 	if k.window == 0 {
 		k.window = 19
 	}
-	if g.enc != nil && k == g.zstd {
-		g.enc.Reset(&g.buf) // also in the middle of a frame: each stream ends its own
-		return true
-	}
 	if g.enc != nil {
-		g.zstd.put(g.enc)
-		g.enc = nil
+		g.zstd.put(g.enc) // also in the middle of a frame: each stream ends its own
 	}
-	e, err := k.encoder(&g.buf)
-	if err != nil {
-		g.Close()
-		return false
-	}
-	g.zstd, g.enc = k, e
-	return true
+	var err error
+	g.zstd = k
+	g.enc, err = k.encoder(&g.buf)
+	return true, err
 }
 
-func (g *group) Close() {
+// close gives the encoder back. No stream is in step any more. g.mu is held.
+func (g *group) close() {
 	if g.enc != nil {
 		g.zstd.put(g.enc)
-		g.enc = nil
 	}
 	if b := g.opt.Budget; b != nil {
-		b.Hold(-g.tier.heap)
+		b.Hold(-g.booked)
 	}
-	g.tier, g.buf, g.run = tier{}, bytes.Buffer{}, nil
+	g.enc, g.tier, g.booked = nil, tier{}, 0
+	g.buf, g.log, g.beat = bytes.Buffer{}, nil, time.Time{}
+	g.joined = 0
+	g.epoch++
 }
 
-// offered is a view's frame that the stream's next write may be.
-type offered struct {
-	src    []byte
-	frame  *share.Frame // src compressed for a group, or nil
-	writes int
-	other  bool // a write was not src
+// wroteAlone notes that the stream compressed the frame o itself and wrote
+// nothing else with it, and has a zstd stream that keeps up with the view
+// wait for its group.
+func (s *Stream) wroteAlone(o offer) {
+	if o.group == nil || s.encoding != Zstd {
+		return
+	}
+	if o.group != s.of || o.n != s.last+1 {
+		if o.group == s.of && s.last > 0 {
+			s.need = max(s.need, 2) // it skips frames, maybe all the time
+		}
+		s.leave()
+	}
+	s.of, s.last = o.group, o.n
+	s.run++
+	if s.group == nil && s.run >= s.need {
+		s.wait(o.group)
+	}
 }
 
-func (s *Stream) offer(src []byte, f *share.Frame) { s.offered = offered{src: src, frame: f} }
-
-func (s *Stream) wrote() (alone, shared bool) {
-	o := s.offered
-	s.offered = offered{}
-	return o.writes == 1 && !o.other, s.group != nil
+func (s *Stream) wait(g *group) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.waiting++
+	s.group, s.epoch, s.need = g, 0, 0
 }
 
-// take notes a write among those since the offer. It reports whether the
-// write is the frame offered, compressed for a group: the very bytes, not
-// ones that look the same.
-func (o *offered) take(events [][]byte) bool {
-	if o.src == nil {
-		return false
+// leave takes the stream out of its group, or out of those that wait, and
+// closes the group with its last stream.
+func (s *Stream) leave() {
+	s.run = 0
+	g := s.group
+	if g == nil {
+		return
 	}
-	o.writes++
-	if len(events) != 1 || !same(events[0], o.src) {
-		o.other = true
-		return false
+	s.group = nil
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch s.epoch {
+	case 0:
+		g.waiting--
+		return
+	case g.epoch:
+		if g.joined--; g.joined == 0 {
+			g.close()
+		}
 	}
-	return o.frame != nil && o.writes == 1
+	// Each time costs a frame without history or two.
+	s.epoch, s.need = 0, g.every
 }
 
-func same(a, b []byte) bool { return len(a) > 0 && len(a) == len(b) && &a[0] == &b[0] }
-
-// writeShared sends the parts of f that the client lacks. It reports false,
-// and has written nothing, unless they are exactly the view's frame src,
-// nil for none, and heartbeats, and the client's decoder can take them: it
-// has all of the group's parts before them, or they begin a zstd frame.
-func (s *Stream) writeShared(f *share.Frame, src []byte) (bool, error) {
-	if s.err != nil {
-		return true, s.err
-	}
-	if s.encoding != Zstd {
-		return false, nil
-	}
-	i := -1
-	if s.group == f.Group {
-		if s.seq >= f.Seq {
-			return false, nil
-		}
-		if lacks := f.Seq - s.seq; lacks <= uint64(len(f.Run)) {
-			i = len(f.Run) - int(lacks)
-		}
-	}
-	if i < 0 {
-		if !f.Run[0].Start {
-			return false, nil
-		}
-		i = 0
-	}
-	parts, found := f.Run[i:], src == nil
-	for _, p := range parts {
-		if p.Src == nil {
-			continue
-		}
-		if found || !same(p.Src, src) {
-			return false, nil
-		}
-		found = true
-	}
-	if !found {
-		return false, nil
+// beat is share.Beat.
+func (s *Stream) beat(every time.Duration, event func() []byte) (time.Duration, error) {
+	if s.err != nil || s.group == nil || s.epoch == 0 {
+		return 0, s.err
 	}
 	if s.ctx.Err() != nil {
-		return true, s.ended()
+		return 0, s.ended()
 	}
-	chunks := make([][]byte, 0, 1+maxRun)
-	if s.group != nil {
-		if parts[0].Start {
-			chunks = append(chunks, endFrame)
+	parts, next, err := s.group.beats(s, every, event)
+	if err != nil {
+		return 0, s.fail(err)
+	}
+	if len(parts) > 0 {
+		err = s.sendParts(nil, parts)
+	}
+	return next, err
+}
+
+// beats returns the heartbeats that s lacks. When it has all, the group
+// makes one, unless its last is younger than every.
+func (g *group) beats(s *Stream, every time.Duration, event func() []byte) (parts []part, next time.Duration, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s.epoch != g.epoch {
+		return nil, 0, nil
+	}
+	if s.seq == g.seq {
+		if left := every - time.Since(g.beat); left > 0 {
+			return nil, left, nil
 		}
-	} else if !s.asleep {
-		if err := s.giveBack(); err != nil {
-			return true, s.fail(err)
+		if ok, err := g.add(s, false, 0, event()); !ok {
+			return nil, 0, err
 		}
-		chunks = append(chunks, s.buf.Bytes())
+		g.beat = time.Now()
 	}
-	for _, p := range parts {
-		s.in += int64(p.Events)
-		s.frame = max(s.frame, p.Events)
-		chunks = append(chunks, p.Bytes)
+	to := g.beatsAfter(s.seq)
+	for _, p := range g.log {
+		if p.seq > s.seq && p.seq <= to {
+			parts = append(parts, p)
+		}
 	}
-	s.group, s.seq = f.Group, f.Seq
-	err := s.transmit(chunks...)
-	s.buf = bytes.Buffer{}
-	return true, err
+	if len(parts) == 0 {
+		// A frame of the view comes next, which s is about to get.
+		if s.late {
+			return nil, 0, nil
+		}
+		s.late = true
+		return nil, every, nil
+	}
+	return parts, max(time.Millisecond, every-time.Since(g.beat)), nil
 }

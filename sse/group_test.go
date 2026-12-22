@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -40,21 +42,21 @@ func plain(t testing.TB, coding string, body []byte) string {
 	return string(out)
 }
 
-// beats matches the heartbeats in a decoded stream: the comments and the
-// numbered ones of groupModel.
-var beats = regexp.MustCompile(`: ?(beat \d+)?\n\n`)
+// beats matches the heartbeats in a decoded stream: the
+// numbered comments of groupModel.
+var beats = regexp.MustCompile(`: beat (\d+)\n\n`)
 
 // modelStream is a stream of groupModel and what an unshared stream would
 // have delivered.
 type modelStream struct {
-	s       *Stream
-	rec     *recorder
-	cancel  context.CancelFunc
-	id      int
-	want    strings.Builder
-	src     []byte       // a frame of the view it has yet to write
-	pending *share.Frame // with src: the frame compressed; alone: a heartbeat
-	coding  string
+	s      *Stream
+	rec    *recorder
+	cancel context.CancelFunc
+	id     int
+	want   strings.Builder
+	src    []byte // the view's n-th frame, which it has yet to write
+	n      uint64
+	coding string
 }
 
 // groupModel drives a group and streams of every kind through the steps
@@ -73,16 +75,28 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 	budget := []*Budget{nil, NewBudget(BudgetOptions{Limit: -1}), NewBudget(BudgetOptions{Limit: 3 << 20}), NewBudget(BudgetOptions{Limit: 64 << 20}), NewBudget(BudgetOptions{Limit: 64 << 20, Refuse: true})}[next(5)]
 	o := Options{ZstdWindow: window, ZstdLowMemory: next(2) == 1, Budget: budget}
 	rows := []int{1, 20, 200, 20, 1, 1500}[next(6)]
-	g := share.New(o)
+	least, every := 1+next(4), 1+next(20)
+	g := share.New(o, least, every)
 	var streams []*modelStream
-	var version, ping, ids, checks int
+	var ping, ids, checks int
+	var version uint64
+	beat := func() []byte { ping++; return Comment(fmt.Sprintf("beat %d", ping)) }
 	closing := false // check every body
 	check := func(m *modelStream) {
 		t.Helper()
 		if checks++; m.coding == Brotli || checks%16 != 0 && !closing {
 			return // brotli's last bytes come with Close
 		}
-		got := beats.ReplaceAllString(plain(t, m.s.Encoding(), m.rec.body.Bytes()), "")
+		all := plain(t, m.s.Encoding(), m.rec.body.Bytes())
+		newest := 0
+		for _, b := range beats.FindAllStringSubmatch(all, -1) {
+			n, _ := strconv.Atoi(b[1])
+			if n <= newest {
+				t.Fatalf("stream %d got heartbeat %d after %d", m.id, n, newest)
+			}
+			newest = n
+		}
+		got := beats.ReplaceAllString(all, "")
 		if got != m.want.String() {
 			t.Fatalf("stream %d has %d bytes of events, want %d", m.id, len(got), m.want.Len())
 		}
@@ -115,20 +129,15 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 		}
 	}
 	take := func(m *modelStream) {
-		src, f := m.src, m.pending
-		m.src, m.pending = nil, nil
+		src, n := m.src, m.n
+		m.src = nil
 		if src == nil {
-			if f != nil {
-				_, err := share.Beat(m.s, f)
-				ok(err)
-				check(m)
-			}
 			return
 		}
-		share.Offer(m.s, src, f)
+		share.Offer(m.s, g, n, src)
 		switch next(24) {
 		case 0: // tailored: the frame and more
-			extra := Comment(fmt.Sprintf("private %d %d", m.id, version))
+			extra := Comment(fmt.Sprintf("private %d %d", m.id, n))
 			ok(m.s.Write(src, extra))
 			m.want.Write(src)
 			m.want.Write(extra)
@@ -145,7 +154,7 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 			ok(m.s.Write(src))
 			m.want.Write(src)
 		}
-		if _, in := share.Wrote(m.s); in {
+		if m.s.open {
 			shared++
 			if m.s.enc != nil || m.s.tier.coding != "" {
 				t.Fatal("a stream in a group holds an encoder")
@@ -169,29 +178,33 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 			streams = append(streams, m)
 		case op < 8: // a new frame; some streams are slow to take it
 			version++
-			src := table(rows, version)
-			f := g.Compress(next(8) == 0, src)
+			src := table(rows, int(version))
 			for _, m := range streams {
-				m.src, m.pending = src, f
+				m.src, m.n = src, version
 				if next(6) > 0 {
 					take(m)
 				}
 			}
-		case op == 8: // a heartbeat of the group
-			ping++
-			f := g.Compress(false, nil, Comment(fmt.Sprintf("beat %d", ping)))
+		case op == 8: // heartbeats fall due
 			for _, m := range streams {
-				if m.s.group == g || m.src != nil && m.pending != nil {
-					m.pending = f
+				if next(3) == 0 {
+					continue
 				}
-				if next(3) > 0 {
-					take(m)
+				in := m.s.epoch != 0
+				again, err := share.Beat(m.s, time.Duration(next(2))*time.Hour, beat)
+				ok(err)
+				if again == 0 {
+					ok(m.s.Ping(beat()))
+				} else if !in {
+					t.Fatal("a stream outside a group left its heartbeat to one")
 				}
+				check(m)
 			}
-		case op == 15 && next(4) == 0:
-			g.Close()
-			if next(2) == 0 {
-				g = share.New(o)
+		case op == 15 && next(4) == 0: // the view goes, and another comes
+			g = share.New(o, least, every)
+			version = 0
+			for _, m := range streams {
+				m.src = nil
 			}
 		case len(streams) == 0:
 		default:
@@ -206,14 +219,11 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 				m.want.Write(e)
 				check(m)
 			case 11:
-				in := m.s.group
-				ok(m.s.Ping(silence))
-				if m.s.group != in {
-					t.Fatal("a heartbeat took the stream out of its group")
+				if budget != nil {
+					budget.SetLimit(int64(1+next(64)) << 20)
 				}
-				check(m)
 			case 12:
-				ok(m.s.Ping(Comment("beat 0")))
+				ok(m.s.Ping(beat()))
 				check(m)
 			case 13:
 				ok(m.s.Hibernate())
@@ -248,7 +258,6 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 			os.WriteFile(name+".txt", []byte(m.want.String()), 0o644)
 		}
 	}
-	g.Close()
 	if budget != nil {
 		if st := budget.Stats(); st.Reserved != 0 || st.Frames != 0 || len(st.Streams) != 0 {
 			t.Fatalf("the budget after every stream closed: %+v", st)
@@ -292,43 +301,15 @@ func FuzzGroup(f *testing.F) {
 	})
 }
 
-// A group's bytes hold the view's frames and heartbeats alone: what its
-// streams write besides never enters them, compressed or as history.
-func TestGroupHoldsNothingPrivate(t *testing.T) {
-	g := share.New(Options{})
-	defer g.Close()
-	const secret = "token-5f1d9c0b7a"
-	s, rec := openTest(t, Options{})
-	pure := new(bytes.Buffer) // a decoder that gets the group's parts alone
-	var want strings.Builder
-	for i := range 40 {
-		src := table(20, i)
-		f := g.Compress(i%10 == 0, src)
-		p := f.Run[len(f.Run)-1]
-		if p.Start && i > 0 {
-			pure.Write(endFrame)
-		}
-		pure.Write(p.Bytes)
-		want.Write(src)
-		share.Offer(s, src, f)
-		if err := s.Write(src); err != nil {
-			t.Fatal(err)
-		}
-		if i%3 == 0 {
-			if err := s.Write(PatchSignals([]byte(`{"secret":"`+secret+`"}`), false)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if bytes.Contains(p.Bytes, []byte(secret[:8])) {
-			t.Fatal("the group's bytes hold a stream's own event")
-		}
+// writeFrame writes src, the n-th frame of g's view, and reports whether
+// the stream shared it.
+func writeFrame(t testing.TB, s *Stream, g share.Group, n int, src []byte) bool {
+	t.Helper()
+	share.Offer(s, g, uint64(n), src)
+	if err := s.Write(src); err != nil {
+		t.Fatal(err)
 	}
-	if got := plain(t, Zstd, pure.Bytes()); got != want.String() {
-		t.Fatal("the group's parts alone don't decode to the view's frames")
-	}
-	if n := strings.Count(plain(t, Zstd, rec.body.Bytes()), secret); n != 14 {
-		t.Fatalf("the stream delivered %d of its 14 own events", n)
-	}
+	return s.open
 }
 
 func openTest(t *testing.T, o Options) (*Stream, *recorder) {
@@ -342,97 +323,182 @@ func openTest(t *testing.T, o Options) (*Stream, *recorder) {
 	return s, rec
 }
 
+// A group's bytes hold the view's frames and heartbeats alone: what its
+// streams write besides never enters them, compressed or as history.
+func TestGroupHoldsNothingPrivate(t *testing.T) {
+	g := share.New(Options{}, 2, 3).(*group)
+	const secret = "token-5f1d9c0b7a"
+	s, rec := openTest(t, Options{})
+	other, _ := openTest(t, Options{})
+	pure := new(bytes.Buffer) // a decoder that gets the group's parts alone
+	var want strings.Builder
+	shared, seq := 0, uint64(0)
+	for i := 1; i <= 60; i++ {
+		src := table(20, i)
+		if writeFrame(t, s, g, i, src) {
+			shared++
+		}
+		writeFrame(t, other, g, i, src)
+		if i%7 == 0 {
+			if err := s.Write(PatchSignals([]byte(`{"secret":"`+secret+`"}`), false)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(g.log) == 0 {
+			continue
+		}
+		p := g.log[len(g.log)-1]
+		if p.seq != seq+1 {
+			t.Fatalf("frame %d is part %d after %d", i, p.seq, seq)
+		}
+		seq = p.seq
+		if p.start && pure.Len() > 0 {
+			pure.Write(endFrame)
+		}
+		pure.Write(p.bytes)
+		want.Write(src)
+		if bytes.Contains(p.bytes, []byte(secret[:8])) {
+			t.Fatal("the group's bytes hold a stream's own event")
+		}
+	}
+	if shared < 20 || shared == 60 {
+		t.Fatalf("%d of 60 writes were shared", shared)
+	}
+	if got := plain(t, Zstd, pure.Bytes()); got != want.String() {
+		t.Fatal("the group's parts alone don't decode to the view's frames")
+	}
+	if n := strings.Count(plain(t, Zstd, rec.body.Bytes()), secret); n != 8 {
+		t.Fatalf("the stream delivered %d of its 8 own events", n)
+	}
+}
+
 // A budget books a group's encoder once, and its streams' encoders not at
-// all, also when it had no room for theirs.
+// all, and the encoder follows the limit as a stream's does.
 func TestGroupBudget(t *testing.T) {
-	b := NewBudget(BudgetOptions{Limit: 2 << 20})
+	b := NewBudget(BudgetOptions{Limit: 64 << 20})
 	o := Options{Budget: b}
+	g := share.New(o, 8, 100).(*group)
 	var ss []*Stream
 	for range 10 {
 		s, _ := openTest(t, o)
-		if err := s.Write(frame(0)); err != nil {
-			t.Fatal(err)
-		}
 		ss = append(ss, s)
 	}
-	g := share.New(o).(*group)
-	take := func(i int, start bool) {
-		src := frame(i)
-		f := g.Compress(start, src)
+	frames := 0
+	round := func() (shared int) {
+		frames++
+		src := frame(frames)
 		for _, s := range ss {
-			share.Offer(s, src, f)
-			if err := s.Write(src); err != nil {
-				t.Fatal(err)
-			}
-			if _, in := share.Wrote(s); !in {
-				t.Fatal("a stream did not join")
+			if writeFrame(t, s, g, frames, src) {
+				shared++
 			}
 		}
+		return shared
 	}
-	take(1, true)
+	round()
+	if n := round(); n != len(ss) {
+		t.Fatalf("%d of %d streams share", n, len(ss))
+	}
 	st := b.Stats()
-	if st.Frames != g.tier.heap || g.tier.heap == 0 || st.Streams["zstd asleep"] != len(ss) {
-		t.Fatalf("the budget with a group of %d: %+v, the group holds %v", len(ss), st, g.tier)
+	if st.Frames != g.tier.heap || g.tier.window < 19 || st.Streams["zstd asleep"] != len(ss) {
+		t.Fatalf("the budget with a group: %+v, it holds %v", st, g.tier)
 	}
-	// With the streams' encoders given back, the group's next zstd frame
-	// takes a larger window.
-	first := g.tier
-	take(2, true)
-	if g.tier.heap <= first.heap || g.tier.window <= first.window && first.window < 19 {
-		t.Errorf("the group kept %v with %d bytes free", g.tier, st.Limit-st.Reserved)
+	b.SetLimit(1200 << 10)
+	if n := round(); n != len(ss) {
+		t.Errorf("%d of %d streams share under a lower limit", n, len(ss))
 	}
-	if st := b.Stats(); st.Reserved > st.Limit || st.Frames != g.tier.heap {
-		t.Errorf("the budget books %+v for a group of %v", st, g.tier)
+	if st := b.Stats(); st.Reserved > st.Limit || st.Frames != g.tier.heap || !g.tier.holds(g.frame) {
+		t.Errorf("under a lower limit: %+v for a group of %v", st, g.tier)
 	}
-	g.Close()
-	g.Close()
-	if st := b.Stats(); st.Frames != 0 || st.Reserved != int64(len(ss))*streamHeap {
-		t.Errorf("the budget after the group closed: %+v", st)
+	b.SetLimit(500 << 10)
+	if n := round(); n != 0 || g.enc != nil {
+		t.Errorf("%d streams share without room for an encoder", n)
+	}
+	if st := b.Stats(); st.Reserved > st.Limit {
+		t.Errorf("without room: %+v", st)
+	}
+}
+
+// With Refuse, streams that share an encoder leave the budget's room for
+// new ones as streams that each hold the least do.
+func TestGroupCostsNoAdmission(t *testing.T) {
+	for limit, views := range map[int64]int{8 << 20: 1, 12 << 20: 1, 24 << 20: 3} {
+		var open [2]int
+		for i, least := range []int{8, 1 << 30} {
+			b := NewBudget(BudgetOptions{Limit: limit, Refuse: true})
+			o := Options{Budget: b, Frame: 40 << 10}
+			var gs []*group // each tab watches one view
+			for range views {
+				gs = append(gs, share.New(o, least, 100).(*group))
+			}
+			var ss []*Stream
+			frames := 0
+			for range 400 {
+				if s, err := Open(newRecorder(), request(t.Context(), Zstd), o); err == nil {
+					ss = append(ss, s)
+				}
+				frames++
+				src := table(400, frames)
+				for j, s := range ss {
+					writeFrame(t, s, gs[j%views], frames, src)
+				}
+				if st := b.Stats(); st.Reserved > st.Limit {
+					t.Fatalf("booked past the limit: %+v", st)
+				}
+			}
+			open[i] = len(ss)
+			if least == 8 && gs[0].enc == nil {
+				t.Error("no group")
+			}
+			for _, s := range ss {
+				s.Close()
+			}
+			if st := b.Stats(); st.Reserved != 0 {
+				t.Errorf("at the end: %+v", st)
+			}
+		}
+		if open[0] < open[1] {
+			t.Errorf("limit %d MiB: %d streams with groups, %d without", limit>>20, open[0], open[1])
+		}
 	}
 }
 
 // A stream takes only the parts that follow what its decoder has: not
-// another group's, nor its own group's past one it missed, nor ones that
-// hold another frame than the one it writes.
+// another group's, nor its own group's past one it missed.
 func TestGroupOutOfStep(t *testing.T) {
-	a, b := share.New(Options{}), share.New(Options{})
-	defer a.Close()
-	defer b.Close()
-	var fa, fb []*share.Frame
-	var src [][]byte
-	for i := range 5 {
-		e := table(5, i)
-		src = append(src, e)
-		fa, fb = append(fa, a.Compress(false, e)), append(fb, b.Compress(false, e))
-	}
-	for name, c := range map[string]struct {
-		src   []byte
-		f     *share.Frame
+	for _, c := range []struct {
+		name  string
+		n     int  // the frame it writes, after 1 to 3
+		other bool // of another view
 		takes bool
-	}{
-		"the next frame":         {src[2], fa[2], true},
-		"another group's":        {src[2], fb[2], false},
-		"the one after the next": {src[3], fa[3], false},
-		"one it has":             {src[1], fa[1], false},
-		"another frame's bytes":  {src[3], fa[2], false},
-	} {
+	}{{"the next frame", 4, false, true}, {"another view's", 4, true, false}, {"the one after the next", 5, false, false}, {"one it has", 3, false, false}} {
+		a, b := share.New(Options{}, 2, 100), share.New(Options{}, 2, 100)
 		s, rec := openTest(t, Options{})
+		var on [3]*Stream // on a, a and s; on b, two
+		for i := range on {
+			on[i], _ = openTest(t, Options{})
+		}
 		var want bytes.Buffer
-		for i := range 2 {
-			share.Offer(s, src[i], fa[i])
-			s.Write(src[i])
-			want.Write(src[i])
+		for i := 1; i <= 5; i++ {
+			writeFrame(t, on[0], a, i, table(5, i))
+			writeFrame(t, on[1], b, i, table(5, i))
+			writeFrame(t, on[2], b, i, table(5, i))
+			if i <= 3 {
+				if in := writeFrame(t, s, a, i, table(5, i)); in != (i > 1) {
+					t.Fatalf("frame %d shared: %v", i, in)
+				}
+				want.Write(table(5, i))
+			}
 		}
-		share.Offer(s, c.src, c.f)
-		if err := s.Write(c.src); err != nil {
-			t.Fatal(err)
+		g := a
+		if c.other {
+			g = b
 		}
-		want.Write(c.src)
-		if _, in := share.Wrote(s); in != c.takes {
-			t.Errorf("%s: shared %v", name, in)
+		if in := writeFrame(t, s, g, c.n, table(5, c.n)); in != c.takes {
+			t.Errorf("%s: shared %v", c.name, in)
 		}
+		want.Write(table(5, c.n))
 		if plain(t, Zstd, rec.body.Bytes()) != want.String() {
-			t.Errorf("%s: the body doesn't decode to its events", name)
+			t.Errorf("%s: the body doesn't decode to its events", c.name)
 		}
 	}
 }
@@ -440,13 +506,168 @@ func TestGroupOutOfStep(t *testing.T) {
 // A group whose frames outgrow its window begins a zstd frame with a
 // larger one.
 func TestGroupOutgrowsItsWindow(t *testing.T) {
-	b := NewBudget(BudgetOptions{Limit: 700 << 10}) // no room for more than a frame needs
-	g := share.New(Options{Budget: b}).(*group)
-	defer g.Close()
-	for i, rows := range []int{20, 21, 1000, 1000} {
-		f := g.Compress(false, table(rows, i))
-		if start := f.Run[len(f.Run)-1].Start; start != (i == 0 || i == 2) || !g.tier.holds(g.frame) {
+	b := NewBudget(BudgetOptions{Limit: 800 << 10}) // room for a window of 2^17
+	o := Options{Budget: b}
+	g := share.New(o, 1, 100).(*group)
+	s, _ := openTest(t, o)
+	for i, rows := range []int{20, 20, 21, 1000, 1000} {
+		if i == 2 {
+			b.SetLimit(950 << 10) // and of 2^18, which it takes once it needs it
+		}
+		if in := writeFrame(t, s, g, i+1, table(rows, i)); in != (i > 0) {
+			t.Fatalf("frame %d shared: %v", i, in)
+		}
+		if i == 0 {
+			continue
+		}
+		if start := g.log[len(g.log)-1].start; start != (i == 1 || i == 3) || !g.tier.holds(g.frame) {
 			t.Errorf("frame %d of %d bytes: begins a zstd frame %v, with %v", i, g.frame, start, g.tier)
 		}
+	}
+}
+
+// Streams that keep coming make a group begin a zstd frame ever more
+// rarely, and one that waits still gets one within every frames.
+func TestGroupRestarts(t *testing.T) {
+	g := share.New(Options{}, 2, 100).(*group)
+	a, _ := openTest(t, Options{})
+	b, _ := openTest(t, Options{})
+	starts, waits, longest := 0, 0, 0
+	var late *Stream
+	for i := 1; i <= 1000; i++ {
+		src := table(5, i)
+		writeFrame(t, a, g, i, src)
+		writeFrame(t, b, g, i, src)
+		if late == nil {
+			late, _ = openTest(t, Options{})
+			waits = 0
+		}
+		waits++
+		if writeFrame(t, late, g, i, src) {
+			late.Close()
+			late, longest = nil, max(longest, waits)
+		}
+		if len(g.log) > 0 && g.log[len(g.log)-1].start {
+			starts++
+		}
+	}
+	if starts < 10 || starts > 18 || longest > 101 {
+		t.Errorf("%d zstd frames in 1000 frames, a stream waited %d", starts, longest)
+	}
+}
+
+// A shared write that fails breaks the stream, and an encoder that panics
+// does so in one handler alone: the next stream goes on with another.
+func TestGroupFailures(t *testing.T) {
+	o := Options{Compress: make(chan struct{}, 1)}
+	g := share.New(o, 1, 1).(*group)
+	s, _ := openTest(t, o)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	bad, err := Open(&failing{recorder: newRecorder(), after: 3}, request(ctx, Zstd), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Close()
+	for i := 1; i <= 3; i++ {
+		writeFrame(t, s, g, i, table(5, i))
+		src := table(5, i)
+		share.Offer(bad, g, uint64(i), src)
+		if err := bad.Write(src); (err != nil) != (i == 3) {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	bad.Close()
+	g.enc = &zstd.Encoder{} // unusable
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("no panic")
+			}
+		}()
+		writeFrame(t, s, g, 4, table(5, 4))
+	}()
+	if g.enc != nil || len(o.Compress) != 0 {
+		t.Error("the group keeps the encoder that panicked, or its slot")
+	}
+	s.Close()
+	s, rec := openTest(t, o)
+	for i := 5; i < 8; i++ {
+		writeFrame(t, s, g, i, table(5, i))
+	}
+	if !s.open || !strings.HasSuffix(plain(t, Zstd, rec.body.Bytes()), string(table(5, 7))) {
+		t.Error("no group after the panic")
+	}
+}
+
+// failing is a recorder whose writes fail after some.
+type failing struct {
+	*recorder
+	after int
+}
+
+func (f *failing) Write(p []byte) (int, error) {
+	if f.after--; f.after < 0 {
+		return 0, io.ErrClosedPipe
+	}
+	return f.recorder.Write(p)
+}
+
+// Options.Compress bounds the group's encoder too.
+func TestGroupCompressSlots(t *testing.T) {
+	o := Options{Compress: make(chan struct{}, 1)}
+	g := share.New(o, 1, 100)
+	ctx, cancel := context.WithCancel(t.Context())
+	s, err := Open(newRecorder(), request(ctx, Zstd), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	writeFrame(t, s, g, 1, table(5, 1))
+	writeFrame(t, s, g, 2, table(5, 2))
+	o.Compress <- struct{}{}
+	src := table(5, 3)
+	share.Offer(s, g, 3, src)
+	wrote := make(chan error)
+	go func() { wrote <- s.Write(src) }()
+	select {
+	case err := <-wrote:
+		t.Fatalf("a write without a slot: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	cancel()
+	if err := <-wrote; err == nil {
+		t.Error("a write after its request ended")
+	}
+}
+
+// A stream that has yet to get a frame of the view sends no heartbeat past
+// it: it leaves one out, then sends its own.
+func TestGroupHeartbeatBehindAFrame(t *testing.T) {
+	g := share.New(Options{}, 2, 100)
+	a, _ := openTest(t, Options{})
+	b, rec := openTest(t, Options{})
+	for i := 1; i <= 2; i++ {
+		writeFrame(t, a, g, i, table(5, i))
+		writeFrame(t, b, g, i, table(5, i))
+	}
+	pings := 0
+	beat := func() []byte { pings++; return Comment(fmt.Sprintf("beat %d", pings)) }
+	ping := func(s *Stream, want bool) {
+		t.Helper()
+		if next, err := share.Beat(s, time.Nanosecond, beat); err != nil || (next > 0) != want {
+			t.Fatalf("the group's heartbeat: %v %v", next, err)
+		}
+	}
+	ping(a, true) // b gets it with frame 3
+	writeFrame(t, a, g, 3, table(5, 3))
+	if !writeFrame(t, b, g, 3, table(5, 3)) || !strings.Contains(plain(t, Zstd, rec.body.Bytes()), "beat 1") {
+		t.Error("the heartbeat before a frame is lost")
+	}
+	writeFrame(t, a, g, 4, table(5, 4))
+	ping(b, true)
+	ping(b, false)
+	if err := b.Ping(beat()); err != nil || b.open || pings != 2 {
+		t.Errorf("its own heartbeat: %v, in the group's frame %v, %d made", err, b.open, pings)
 	}
 }
