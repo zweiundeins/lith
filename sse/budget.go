@@ -132,11 +132,11 @@ type Budget struct {
 	reopenEvery          time.Duration // the least time between two streams asked to open again
 
 	mu       sync.Mutex
-	reserved int64          // tiers, streams and what Hold booked
-	held     int64          // booked through Hold
-	nopen    int            // open streams
-	users    int            // open streams that compress or would
-	streams  map[string]int // open streams by what they hold
+	reserved int64           // tiers, streams and what Hold booked
+	held     int64           // booked through Hold
+	nopen    int             // open streams
+	users    int             // open streams that compress or would
+	streams  map[holding]int // open streams by what they hold
 	refused  int64
 	want     int64 // with Refuse, the room the stream turned away last needed, until one gets in
 	reopened int64
@@ -170,7 +170,7 @@ func NewBudget(o BudgetOptions) *Budget {
 		maxWindow:   max(o.MinWindow, o.MaxWindow),
 		refuse:      o.Refuse,
 		reopenEvery: time.Second,
-		streams:     map[string]int{},
+		streams:     map[holding]int{},
 	}
 }
 
@@ -202,8 +202,8 @@ func (b *Budget) Stats() BudgetStats {
 	defer b.mu.Unlock()
 	s := BudgetStats{Limit: b.limit, From: b.from, Reserved: b.reserved, Frames: b.held, Refused: b.refused, Reopened: b.reopened,
 		Streams: make(map[string]int, len(b.streams))}
-	for k, n := range b.streams {
-		s.Streams[k] = n
+	for h, n := range b.streams {
+		s.Streams[h.String()] += n
 	}
 	return s
 }
@@ -550,16 +550,32 @@ func (b *Budget) pickBrotli(o Options, n int, own tier) tier {
 	return own
 }
 
-// label names what a stream of the coding holds, for Stats.
-func label(t tier, coding string) string {
+// holding is what a stream holds, as a key that costs no formatting: its
+// tier, or none, asleep or uncompressed.
+type holding struct {
+	tier   tier
+	asleep bool
+}
+
+func holdingOf(t tier, coding string) holding {
+	if t.coding == "" {
+		return holding{asleep: coding == Zstd}
+	}
+	return holding{tier: t}
+}
+
+func (h holding) String() string {
 	switch {
-	case t.coding != "":
-		return t.String()
-	case coding == Zstd:
+	case h.tier.coding != "":
+		return h.tier.String()
+	case h.asleep:
 		return "zstd asleep"
 	}
 	return "identity"
 }
+
+// label names what a stream of the coding holds, for Stats.
+func label(t tier, coding string) string { return holdingOf(t, coding).String() }
 
 // open counts a stream that opens with the coding the client accepts, ""
 // for none, and reserves 32 KiB for it, and its tier: without a limit the
@@ -770,12 +786,12 @@ func (b *Budget) close(t tier, coding string, user bool, m *mover) {
 
 // hold and drop count a stream's tier in and out. b.mu is held.
 func (b *Budget) hold(t tier, coding string) {
-	b.streams[label(t, coding)]++
+	b.streams[holdingOf(t, coding)]++
 	b.reserved += t.heap
 }
 
 func (b *Budget) drop(t tier, coding string) {
-	k := label(t, coding)
+	k := holdingOf(t, coding)
 	if b.streams[k]--; b.streams[k] <= 0 {
 		delete(b.streams, k)
 	}
