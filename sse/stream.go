@@ -126,19 +126,20 @@ type Stream struct {
 	buf      bytes.Buffer // compressed output, before it goes out
 	in, out  int64
 	err      error
-	zstd     zstdKey // the settings of a zstd stream's encoder
-	asleep   bool    // a zstd stream without an encoder: between two frames
-	framed   bool    // the zstd encoder has begun a frame
-	tier     tier    // what the stream holds of its budget
-	user     bool    // the stream counts in its budget's fair share
-	seen     int64   // the budget's count of streams without room, at the stream's last tier
-	freed    int64   // the budget's count of times room freed up, at the stream's last look
-	chunk    int     // the most a brotli encoder takes between two flushes
-	frame    int     // the largest write, in bytes of events
-	pick     bool    // a brotli stream whose first write picks its tier
-	low      bool    // a zstd stream whose window is below its frame
-	accepts  string  // the coding the client takes, whatever the budget gave
-	up       *mover  // the stream's place among its budget's movers, from Upgrade
+	zstd     zstdKey   // the settings of a zstd stream's encoder
+	brotli   brotliKey // the settings of a brotli stream's encoder
+	asleep   bool      // a zstd stream without an encoder: between two frames
+	framed   bool      // the zstd encoder has begun a frame
+	tier     tier      // what the stream holds of its budget
+	user     bool      // the stream counts in its budget's fair share
+	seen     int64     // the budget's count of streams without room, at the stream's last tier
+	freed    int64     // the budget's count of times room freed up, at the stream's last look
+	chunk    int       // the most a brotli encoder takes between two flushes
+	frame    int       // the largest write, in bytes of events
+	pick     bool      // a brotli stream whose first write picks its tier
+	low      bool      // a zstd stream whose window is below its frame
+	accepts  string    // the coding the client takes, whatever the budget gave
+	up       *mover    // the stream's place among its budget's movers, from Upgrade
 
 	mu      sync.Mutex
 	writing bool      // a write is under way
@@ -379,7 +380,8 @@ func (s *Stream) startBrotli() {
 	if s.tier.coding == Brotli {
 		q, lgwin = s.tier.quality, s.tier.window
 	}
-	s.enc = brotli.NewWriterOptions(&s.buf, brotli.WriterOptions{Quality: q, LGWin: lgwin})
+	s.brotli = brotliKey{q, lgwin}
+	s.enc = s.brotli.encoder(&s.buf)
 	s.chunk = brotliChunk(q)
 	s.pick = false
 }
@@ -465,7 +467,6 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 		return nil
 	}
 	var err error
-	clean := false
 	if s.err == nil && (s.ctx.Err() == nil || s.byServer()) {
 		s.mu.Lock()
 		s.closing = true
@@ -488,7 +489,6 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 			}
 			if err == nil {
 				err = s.enc.Close()
-				clean = err == nil
 			}
 			if err == nil && s.buf.Len() > 0 {
 				err = s.send(s.buf.Bytes())
@@ -502,8 +502,11 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 			}
 		}
 	}
-	if e, ok := s.enc.(*zstd.Encoder); ok && clean {
+	switch e := s.enc.(type) { // put resets them, also in the middle of a frame
+	case *zstd.Encoder:
 		s.zstd.put(e)
+	case *brotli.Writer:
+		s.brotli.put(e)
 	}
 	if s.opt.Budget != nil {
 		s.opt.Budget.close(s.tier, s.encoding, s.user, s.up)

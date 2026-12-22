@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -172,10 +173,37 @@ func (k zstdKey) encoder(w io.Writer) (*zstd.Encoder, error) {
 		zstd.WithEncoderCRC(false))
 }
 
-// put gives a closed encoder to the pool.
+// put gives an encoder no stream uses any more to the pool.
 func (k zstdKey) put(e *zstd.Encoder) {
 	e.Reset(nil)
 	p, _ := zstdPools.LoadOrStore(k, new(sync.Pool))
+	p.(*sync.Pool).Put(e)
+}
+
+// brotliKey holds the settings of a brotli encoder, as zstdKey does.
+type brotliKey struct {
+	quality int
+	window  int // base 2 logarithm
+}
+
+// brotliPools hold the encoders of brotli streams that closed.
+var brotliPools sync.Map // brotliKey → *sync.Pool
+
+// encoder returns an encoder that writes a new stream to w.
+func (k brotliKey) encoder(w io.Writer) *brotli.Writer {
+	if p, ok := brotliPools.Load(k); ok {
+		if e, ok := p.(*sync.Pool).Get().(*brotli.Writer); ok {
+			e.Reset(w)
+			return e
+		}
+	}
+	return brotli.NewWriterOptions(w, brotli.WriterOptions{Quality: k.quality, LGWin: k.window})
+}
+
+// put gives an encoder no stream uses any more to the pool.
+func (k brotliKey) put(e *brotli.Writer) {
+	e.Reset(nil)
+	p, _ := brotliPools.LoadOrStore(k, new(sync.Pool))
 	p.(*sync.Pool).Put(e)
 }
 

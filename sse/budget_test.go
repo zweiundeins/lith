@@ -2,11 +2,13 @@ package sse
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1548,6 +1550,30 @@ func BenchmarkHeartbeatAsleep(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+// BenchmarkReopen is a page that opens its stream, takes a frame of 57 KB
+// and leaves, as every navigation between pages with a stream does.
+func BenchmarkReopen(b *testing.B) {
+	for _, coding := range []string{Zstd, Brotli} {
+		b.Run(coding, func(b *testing.B) {
+			o := Options{Budget: NewBudget(BudgetOptions{Limit: 64 << 20})}
+			page := frame(1)
+			b.ReportAllocs()
+			for b.Loop() {
+				ctx, leave := context.WithCancel(b.Context())
+				s, err := Open(&discard{http.Header{}}, request(ctx, coding), o)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := s.Write(page); err != nil {
+					b.Fatal(err)
+				}
+				leave()
+				s.Close()
 			}
 		})
 	}

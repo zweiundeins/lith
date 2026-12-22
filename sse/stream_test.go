@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +138,56 @@ func request(ctx context.Context, acceptEncoding string) *http.Request {
 		r.Header.Set("Accept-Encoding", acceptEncoding)
 	}
 	return r
+}
+
+// A stream whose client left in the middle of its compressed body gives
+// its encoder to the next stream, whose body holds nothing of the first.
+func TestEncoderAfterClientLeft(t *testing.T) {
+	for _, coding := range []string{Zstd, Brotli} {
+		t.Run(coding, func(t *testing.T) {
+			reopen := func(w http.ResponseWriter, page []byte, leave bool) {
+				t.Helper()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s, err := Open(w, request(ctx, coding), Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Write(page); err != nil {
+					t.Fatal(err)
+				}
+				if leave {
+					cancel()
+				}
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 5 {
+				reopen(newRecorder(), frame(i), true)
+				w, page := newRecorder(), table(700, i+50)
+				reopen(w, page, false)
+				got, err := io.ReadAll(decoder(t, coding, w.body.Bytes()))
+				if err != nil || !bytes.Equal(got, page) {
+					t.Fatalf("the stream after one whose client left: %d bytes, %v, want the %d written", len(got), err, len(page))
+				}
+			}
+			if raceEnabled {
+				return // sync.Pool drops some of what it gets
+			}
+			page := frame(1)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			const n = 50
+			for range n {
+				reopen(&discard{http.Header{}}, page, true)
+			}
+			runtime.ReadMemStats(&after)
+			if per := (after.TotalAlloc - before.TotalAlloc) / n; per > 400<<10 {
+				t.Errorf("a stream allocates %d KiB after one whose client left", per>>10)
+			}
+		})
+	}
 }
 
 func decoder(t *testing.T, encoding string, body []byte) io.Reader {
