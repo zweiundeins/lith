@@ -1076,26 +1076,32 @@ func (w *Writer) finish() error {
 // durations keeps the last batches' times.
 type durations struct {
 	mu sync.Mutex
-	d  [1024]time.Duration
+	d  []time.Duration // grows to maxDurations, so an idle writer keeps none
 	n  int
 }
 
+const maxDurations = 1024
+
 func (r *durations) add(d time.Duration) {
 	r.mu.Lock()
-	r.d[r.n%len(r.d)] = d
+	if len(r.d) < maxDurations {
+		r.d = append(r.d, d)
+	} else {
+		r.d[r.n%maxDurations] = d
+	}
 	r.n++
 	r.mu.Unlock()
 }
 
 func (r *durations) get() (last, p99 time.Duration) {
 	r.mu.Lock()
-	n := min(r.n, len(r.d))
+	n := len(r.d)
 	if n == 0 {
 		r.mu.Unlock()
 		return 0, 0
 	}
-	last = r.d[(r.n-1)%len(r.d)]
-	s := slices.Clone(r.d[:n])
+	last = r.d[(r.n-1)%maxDurations]
+	s := slices.Clone(r.d)
 	r.mu.Unlock()
 	slices.Sort(s)
 	return last, s[(n*99+99)/100-1]
