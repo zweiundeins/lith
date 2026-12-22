@@ -266,7 +266,7 @@ The default retention counts from the upload of each object, not from the moment
 
 Whoever holds the server's key can delete the replica, overwrite its objects or add false ones. On a versioned bucket all of that leaves the old versions in place, and on a locked one nobody can destroy them before their retention ends. A normal restore reads current objects: it finds nothing, or what the attacker uploaded. With `Config.AsOf` (`BACKUP_AS_OF`), a Manager reads the bucket as it was just before that second instead, from object versions and delete markers. `Restore`, `RestoreAt`, `RestoreWindow`, `RestoreTimeline`, `VerifyRestore` and `VerifyOnce` work on that state, and nothing is written: `Attach`, `RestoreIfMissing`, `PurgeReplica` and maintenance fail, with an error that names the variable to unset, so an app does not start with it by accident.
 
-It needs a provider with versioning that lists object versions, which Cloudflare R2 does not have. lith's own tests run it against an S3 server in memory. Try it on your bucket before you depend on it.
+It needs a provider with versioning that lists object versions, which Cloudflare R2 does not have. It has run against MinIO with Object Lock in compliance mode, with a recovery key that may only read versions. Try it on your provider's bucket before you depend on it.
 
 1. Revoke the stolen key. If the server's database is intact, start the app with a new key and a new `BACKUP_PREFIX`: it replicates from a full image, and the steps below then serve only its older history. If the database is gone, keep the app stopped, or it starts empty.
 2. Purge nothing under the old prefix, and stop lifecycle rules that expire old versions. A version whose retention has ended can be destroyed.
