@@ -136,3 +136,41 @@ func TestReadsInASnapshot(t *testing.T) {
 		t.Errorf("%d events", n)
 	}
 }
+
+// Reading a log allocates for what each event holds, not for the scan's
+// own variables, and an event read stays as it was when the next is read.
+func TestReadingAnEventAllocatesLittle(t *testing.T) {
+	ctx := context.Background()
+	f := open(t, titles(1, same))
+	f.createMany(t, 1, 500)
+	allocs := func(upto int64) float64 {
+		return testing.AllocsPerRun(5, func() {
+			n := int64(0)
+			for _, err := range events.SinceUntil(ctx, f.db.R, 0, upto) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				n++
+			}
+			if n != upto {
+				t.Fatalf("%d events, want %d", n, upto)
+			}
+		})
+	}
+	if per := (allocs(500) - allocs(100)) / 400; per > 7 {
+		t.Fatalf("%.1f allocations an event", per)
+	}
+	var evs []events.Raw
+	for ev, err := range events.Since(ctx, f.db.R, 0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	for i, ev := range evs {
+		want := fmt.Sprintf(`{"title":"card %d"}`, i+1)
+		if ev.ID != int64(i+1) || ev.Position != int64(i+1) || string(ev.Data) != want {
+			t.Fatalf("event %d is %v at %d: %s, want %s", i, ev.ID, ev.Position, ev.Data, want)
+		}
+	}
+}

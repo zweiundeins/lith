@@ -42,8 +42,9 @@ func LoadUntil[K Key, E any](ctx context.Context, st *Store, q sqlite.Querier, i
 			return
 		}
 		defer rows.Close()
+		sc := newRawScanner(rows, id.s.kind, key)
 		for rows.Next() {
-			ev, err := scanRaw(rows, id.s.kind, key)
+			ev, err := sc.scan()
 			if err != nil {
 				yield(Record[K, E]{}, err)
 				return
@@ -151,8 +152,9 @@ func SinceUntil(ctx context.Context, q sqlite.Querier, after, upto int64) iter.S
 			return
 		}
 		defer rows.Close()
+		sc := newRawScanner(rows, "", nil)
 		for rows.Next() {
-			if !yield(scanRaw(rows, "", nil)) {
+			if !yield(sc.scan()) {
 				return
 			}
 		}
@@ -171,8 +173,9 @@ func page(ctx context.Context, q sqlite.Querier, kind string, position int64, n 
 	}
 	defer rows.Close()
 	var evs []Raw
+	sc := newRawScanner(rows, "", nil)
 	for rows.Next() {
-		ev, err := scanRaw(rows, "", nil)
+		ev, err := sc.scan()
 		if err != nil {
 			return nil, err
 		}
@@ -181,25 +184,39 @@ func page(ctx context.Context, q sqlite.Querier, kind string, position int64, n 
 	return evs, rows.Err()
 }
 
-// scanRaw scans a row of position, version, type, data, at, actor,
-// correlation and causation, then stream and stream_id unless kind is
-// given.
-func scanRaw(rows *sql.Rows, kind string, key any) (Raw, error) {
-	var ev Raw
-	var data string
-	var at int64
-	var actor, correlation, causation sql.NullString
-	dest := []any{&ev.Position, &ev.Version, &ev.Type, &data, &at, &actor, &correlation, &causation}
+// rawScanner scans the events of rows, whose columns are position,
+// version, type, data, at, actor, correlation, causation, and stream and
+// stream_id unless the caller knows them. Its variables serve every row.
+type rawScanner struct {
+	rows                          *sql.Rows
+	ev                            Raw
+	data                          string
+	at                            int64
+	actor, correlation, causation sql.NullString
+	dest                          []any
+}
+
+// newRawScanner scans events of stream kind and key, or of the stream each
+// row names when kind is "".
+func newRawScanner(rows *sql.Rows, kind string, key any) *rawScanner {
+	s := &rawScanner{rows: rows}
+	s.dest = []any{&s.ev.Position, &s.ev.Version, &s.ev.Type, &s.data, &s.at, &s.actor, &s.correlation, &s.causation}
 	if kind == "" {
-		dest = append(dest, &ev.Stream, &ev.ID)
+		s.dest = append(s.dest, &s.ev.Stream, &s.ev.ID)
 	} else {
-		ev.Stream, ev.ID = kind, key
+		s.ev.Stream, s.ev.ID = kind, key
 	}
-	if err := rows.Scan(dest...); err != nil {
-		return ev, err
+	return s
+}
+
+// scan returns the current row's event, which the next scan leaves alone.
+func (s *rawScanner) scan() (Raw, error) {
+	if err := s.rows.Scan(s.dest...); err != nil {
+		return Raw{}, err
 	}
-	ev.Data = []byte(data)
-	ev.Meta = Meta{At: time.UnixMilli(at), Actor: actor.String, Correlation: correlation.String, Causation: causation.String}
+	ev := s.ev
+	ev.Data = []byte(s.data)
+	ev.Meta = Meta{At: time.UnixMilli(s.at), Actor: s.actor.String, Correlation: s.correlation.String, Causation: s.causation.String}
 	return ev, nil
 }
 
