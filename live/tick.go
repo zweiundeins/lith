@@ -210,6 +210,7 @@ func (h *Hub) run(t *tick, ws []*worker, start time.Time) bool {
 	}
 	clear(h.dirty)
 	h.dirty = h.dirty[:0]
+	h.cleared = h.commits.Load()
 	var published chan struct{}
 	if len(t.views) > 0 {
 		published, h.next = h.next, make(chan struct{})

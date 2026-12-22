@@ -360,6 +360,7 @@ type Hub struct {
 	topics  map[string]*node // the tree of the topics views listen to, by name
 	every   map[*view]struct{}
 	dirty   []*view
+	cleared uint64 // the last commit when a tick took the dirty views
 	byID    map[string]*stream
 	streams int
 	clients map[string]int           // open streams by Spec.Client

@@ -20,6 +20,9 @@ type node struct {
 	// The last commit that marked the views of the node and of those
 	// above it, and the last that marked those of every node below it.
 	marked, swept uint64
+	// The last commit that walked the node's views: they are all dirty while
+	// it is above Hub.cleared.
+	all uint64
 }
 
 // fewViews is the most views a node keeps in a slice.
@@ -27,6 +30,7 @@ const fewViews = 4
 
 // add makes v listen to n, once.
 func (n *node) add(v *view) {
+	n.all = 0 // v may not be dirty
 	switch {
 	case n.many != nil:
 		n.many[v] = struct{}{}
@@ -186,6 +190,10 @@ func (h *Hub) sweep(n *node, seq uint64) bool {
 
 // markViews marks the views of n. Hub.mu is held.
 func (h *Hub) markViews(n *node) bool {
+	if n.all > h.cleared {
+		return false // all dirty since that commit
+	}
+	n.all = h.commits.Load()
 	marked := false
 	for _, v := range n.few {
 		marked = h.mark(v) || marked

@@ -73,6 +73,7 @@ func clean(h *Hub) {
 	}
 	clear(h.dirty)
 	h.dirty = h.dirty[:0]
+	h.cleared = h.commits.Load()
 	h.mu.Unlock()
 }
 
@@ -111,6 +112,19 @@ func BenchmarkChangedBelow(b *testing.B) {
 	for b.Loop() {
 		h.Changed(topics)
 		clean(h)
+	}
+}
+
+// BenchmarkChangedDirty is one commit's Changed of a topic that 10,000
+// views listen to, all of them dirty since a commit before: what each
+// commit of a tick costs the writer after the tick's first.
+func BenchmarkChangedDirty(b *testing.B) {
+	topics := []string{"all"}
+	h, _, _ := benchHub(b, 10_000, func(int) []string { return topics }, noRender)
+	clean(h)
+	h.Changed(topics)
+	for b.Loop() {
+		h.Changed(topics)
 	}
 }
 

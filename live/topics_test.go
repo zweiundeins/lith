@@ -38,6 +38,7 @@ func dirtyKeys(h *Hub) []string {
 	}
 	clear(h.dirty)
 	h.dirty = h.dirty[:0]
+	h.cleared = h.commits.Load()
 	slices.Sort(keys)
 	return keys
 }
@@ -64,6 +65,27 @@ func TestTopicTree(t *testing.T) {
 		h.Changed(c.topics)
 		if got := dirtyKeys(h); !slices.Equal(got, c.want) {
 			t.Errorf("Changed(%q) marked %q, want %q", c.topics, got, c.want)
+		}
+	}
+}
+
+// A commit skips the views of a topic that an earlier commit marked since
+// the last tick, but not a clean view that took the topic on in between.
+func TestChangedMarksLateListeners(t *testing.T) {
+	h := treeHub(Options{}, "a", "a:b", "c")
+	h.Changed([]string{"a:b"})
+	h.mu.Lock()
+	h.subscribe(h.views["c"], "a:b")
+	h.mu.Unlock()
+	h.Changed([]string{"a:b"})
+	if got, want := dirtyKeys(h), []string{"a", "a:b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("marked %q, want %q", got, want)
+	}
+	for range 2 {
+		h.Changed([]string{"a:*"})
+		h.Changed([]string{"a:b"})
+		if got, want := dirtyKeys(h), []string{"a", "a:b", "c"}; !slices.Equal(got, want) {
+			t.Errorf("after a tick: marked %q, want %q", got, want)
 		}
 	}
 }
