@@ -684,7 +684,8 @@ func TestGroupHoldsUpNoOtherView(t *testing.T) {
 	<-slots
 }
 
-// A stream that has left its group sends heartbeats of its own.
+// A stream that has left its group sends heartbeats of its own, and comes
+// back.
 func TestGroupLeaverHeartbeats(t *testing.T) {
 	h := start(t, Options{Tick: time.Millisecond, Heartbeat: 20 * time.Millisecond, HeartbeatSignal: "_ping"})
 	h.shareMin = 2
@@ -705,6 +706,12 @@ func TestGroupLeaverHeartbeats(t *testing.T) {
 	if n := h.inGroup("a"); n != 2 {
 		t.Errorf("%d streams are in the group", n)
 	}
+	for range 2*h.shareEvery + 10 { // several heartbeats, which don't keep it out
+		version.Add(1)
+		h.Changed([]string{"a"})
+		time.Sleep(2 * time.Millisecond)
+	}
+	waitFor(t, "the stream's return", func() bool { return h.inGroup("a") == 3 })
 }
 
 // A stream that comes late shares within shareEvery frames, and with a

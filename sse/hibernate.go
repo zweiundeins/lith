@@ -72,8 +72,8 @@ func (s *Stream) giveBack() error {
 // tier and its budget's booking as they are. Any other stream writes them
 // as Write does.
 func (s *Stream) Ping(events ...[]byte) error {
-	if !s.asleep || s.err != nil {
-		return s.Write(events...)
+	if s.err != nil {
+		return s.err
 	}
 	n := 0
 	for _, e := range events {
@@ -82,11 +82,14 @@ func (s *Stream) Ping(events ...[]byte) error {
 	if n == 0 {
 		return nil
 	}
+	if s.epoch != 0 {
+		s.leave() // one that waits for a group still does
+	}
+	if !s.asleep {
+		return s.write(events, n)
+	}
 	if s.ctx.Err() != nil {
 		return s.ended()
-	}
-	if s.epoch != 0 {
-		s.leave()
 	}
 	s.in += int64(n)
 	return s.send(rawFrame(events, n)...)
