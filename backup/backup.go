@@ -224,6 +224,24 @@ type Config struct {
 	// millisecond will do.
 	PurgeSettle time.Duration
 
+	// AsOf, if set, makes the Manager read the bucket as it was just before
+	// that second, from object versions and delete markers: what was deleted,
+	// overwritten or added since does not count. It is for recovery after a
+	// stolen key emptied or falsified a replica on a versioned or locked S3
+	// bucket. Restore, RestoreAt, RestoreWindow, RestoreTimeline,
+	// VerifyRestore, VerifyOnce and ReplicaNames work, and nothing is
+	// written: Attach, RestoreIfMissing, PurgeReplica and maintenance fail,
+	// so an app does not start with it. Give the first second of the attack
+	// by the bucket's LastModified times, not the server's clock; New takes
+	// no moment in the future.
+	//
+	// It needs s3:ListBucketVersions and s3:GetObjectVersion: give them to a
+	// key the server does not have. A version deleted outright is gone, and
+	// generations of Litestream v0.3 are not read. ReplicaNames lists every
+	// name with a version or delete marker left, purged ones too.
+	AsOf    time.Time
+	asOfVar string // the environment variable ConfigFromEnv read it from
+
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -232,8 +250,8 @@ type Config struct {
 // BUCKET, ENDPOINT, REGION, ACCESS_KEY_ID, SECRET_ACCESS_KEY,
 // FORCE_PATH_STYLE and CONTENT_MD5 (bools), DIR, PREFIX, RETENTION,
 // SNAPSHOT_INTERVAL, SNAPSHOT_TIMEOUT, LOCAL_L0_RETENTION, MONITOR_INTERVAL
-// and PURGE_SETTLE (durations such as 720h). With prefix "BACKUP_" the
-// bucket is BACKUP_BUCKET.
+// and PURGE_SETTLE (durations such as 720h), and AS_OF (RFC 3339, such as
+// 2026-12-22T04:10:00Z). With prefix "BACKUP_" the bucket is BACKUP_BUCKET.
 func ConfigFromEnv(prefix string) (Config, error) {
 	env := func(k string) string { return os.Getenv(prefix + k) }
 	cfg := Config{
@@ -265,6 +283,12 @@ func ConfigFromEnv(prefix string) (Config, error) {
 				return Config{}, fmt.Errorf("backup: %s%s: %w", prefix, d.key, err)
 			}
 		}
+	}
+	if v := env("AS_OF"); v != "" {
+		if cfg.AsOf, err = time.Parse(time.RFC3339, v); err != nil {
+			return Config{}, fmt.Errorf("backup: %sAS_OF: %w", prefix, err)
+		}
+		cfg.asOfVar = prefix + "AS_OF"
 	}
 	return cfg, nil
 }
@@ -332,6 +356,10 @@ func New(cfg Config) (*Manager, error) {
 		return nil, errors.New("backup: negative retention window, snapshot interval, snapshot timeout, local L0 retention or purge settle")
 	case cfg.MonitorInterval != 0 && (cfg.MonitorInterval < minMonitorInterval || cfg.MonitorInterval > maxMonitorInterval):
 		return nil, fmt.Errorf("backup: monitor interval %v is not between %v and %v", cfg.MonitorInterval, minMonitorInterval, maxMonitorInterval)
+	case !cfg.AsOf.IsZero() && cfg.Bucket == "":
+		return nil, errors.New("backup: AsOf reads the versions of a bucket: set Bucket")
+	case cfg.AsOf.After(time.Now()):
+		return nil, fmt.Errorf("backup: AsOf %s is in the future", cfg.AsOf.Format(time.RFC3339))
 	case checkPrefix(cfg.Prefix) != nil:
 		return nil, checkPrefix(cfg.Prefix)
 	}
@@ -356,9 +384,12 @@ func New(cfg Config) (*Manager, error) {
 	if m.log == nil {
 		m.log = slog.Default()
 	}
-	if cfg.Dir != "" {
+	switch {
+	case cfg.Dir != "":
 		m.newClient = m.fileClient
-	} else {
+	case !cfg.AsOf.IsZero():
+		m.newClient = m.asOfClient
+	default:
 		m.newClient = m.s3Client
 	}
 	m.mpu.newAPI = m.newMultipartAPI
@@ -441,12 +472,21 @@ func MetaPath(dbPath string) string {
 // missing database, which SQLite would otherwise replay into the restored
 // file. Leave the Litestream directory (MetaPath) in place: the next Attach
 // uploads the restored file as a full image.
+//
+// When there is nothing to restore but an S3 bucket still holds old versions
+// under name, it logs a warning and returns nil: the replica was purged, or
+// someone deleted it (see Config.AsOf). A key that may not list versions
+// gets no warning. With Config.AsOf set it fails, whether or not the file
+// exists.
 func (m *Manager) RestoreIfMissing(ctx context.Context, name, dbPath string) error {
 	if !m.enabled {
 		return nil
 	}
 	if err := checkName(name); err != nil {
 		return err
+	}
+	if err := m.readOnly(); err != nil {
+		return wrap(err, "restore if missing", name)
 	}
 	if _, err := os.Stat(dbPath); err == nil {
 		return nil
@@ -455,6 +495,7 @@ func (m *Manager) RestoreIfMissing(ctx context.Context, name, dbPath string) err
 	}
 	err := m.restore(ctx, name, dbPath, time.Time{}, litestream.IntegrityCheckQuick)
 	if errors.Is(err, ErrNothingToRestore) {
+		m.warnIfEmptied(ctx, name)
 		return nil
 	}
 	if err != nil {
@@ -637,6 +678,9 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 	}
 	if err := checkName(name); err != nil {
 		return nil, err
+	}
+	if err := m.readOnly(); err != nil {
+		return nil, wrap(err, "attach", name)
 	}
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, fmt.Errorf("backup: attach %s: %w", name, err)
@@ -955,13 +999,16 @@ func (m *Manager) attachedNames() []string {
 // at least. An object whose listing lags longer is still missed: an
 // erasure that must be certain purges again later, which is harmless. The
 // database must be detached first. Purging a name never replicated, or on a disabled
-// Manager, does nothing.
+// Manager, does nothing. With Config.AsOf set it fails.
 func (m *Manager) PurgeReplica(ctx context.Context, name string) error {
 	if !m.enabled {
 		return nil
 	}
 	if err := checkName(name); err != nil {
 		return err
+	}
+	if err := m.readOnly(); err != nil {
+		return wrap(err, "purge", name)
 	}
 	// The reservation keeps an Attach out until the purge is done.
 	m.mu.Lock()

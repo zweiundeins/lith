@@ -74,7 +74,11 @@ func (m *Manager) newMultipartAPI(ctx context.Context) (multipartAPI, error) {
 	if region == "" && m.cfg.Endpoint != "" {
 		region = "us-east-1"
 	}
-	opts := []func(*config.LoadOptions) error{config.WithHTTPClient(&http.Client{Timeout: time.Minute})}
+	httpClient := &http.Client{Timeout: time.Minute}
+	if !m.cfg.AsOf.IsZero() {
+		httpClient = asOfHTTPClient(asOfStall)
+	}
+	opts := []func(*config.LoadOptions) error{config.WithHTTPClient(httpClient)}
 	if region != "" {
 		opts = append(opts, config.WithRegion(region))
 	}
@@ -179,6 +183,9 @@ func s3KeyPrefix(root string, level int) string {
 // name, or under its level when level is 0 or more. It returns the number
 // it aborted. A provider without ListMultipartUploads has none to abort.
 func (m *Manager) abortUploads(ctx context.Context, name string, level int) (int, error) {
+	if err := m.readOnly(); err != nil {
+		return 0, err
+	}
 	api, err := m.multipart(ctx)
 	if err != nil || api == nil {
 		return 0, err

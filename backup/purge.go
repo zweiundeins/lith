@@ -106,7 +106,8 @@ func listObjects(ctx context.Context, api objectsAPI, in *s3.ListObjectsV2Input,
 // compares it to its own account list and purges the names it no longer
 // has. With no Prefix that is every top-level name in the bucket, also
 // those of anything else stored there. Names PurgeReplica would refuse are
-// left out. A disabled Manager returns nil.
+// left out. A disabled Manager returns nil. With Config.AsOf set it lists
+// every name with a version or delete marker left, a purged one's too.
 func (m *Manager) ReplicaNames(ctx context.Context) ([]string, error) {
 	if !m.enabled {
 		return nil, nil
@@ -127,32 +128,42 @@ func (m *Manager) ReplicaNames(ctx context.Context) ([]string, error) {
 		}
 		return names, nil // ReadDir sorts by name
 	}
-	api, err := m.multipart(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("backup: replica names: %w", err)
-	}
-	objs, ok := api.(objectsAPI)
-	if !ok {
-		return nil, errors.New("backup: replica names: the S3 client cannot list objects")
-	}
 	prefix := ""
 	if m.cfg.Prefix != "" {
 		prefix = m.cfg.Prefix + "/"
 	}
-	in := &s3.ListObjectsV2Input{Bucket: aws.String(m.cfg.Bucket), Prefix: aws.String(prefix), Delimiter: aws.String("/")}
-	err = listObjects(ctx, objs, in, func(out *s3.ListObjectsV2Output) {
-		for _, p := range out.CommonPrefixes {
-			name := strings.TrimSuffix(strings.TrimPrefix(aws.ToString(p.Prefix), prefix), "/")
-			if checkName(name) == nil {
-				names = append(names, name)
-			}
+	add := func(key string) {
+		if name := strings.TrimSuffix(strings.TrimPrefix(key, prefix), "/"); checkName(name) == nil {
+			names = append(names, name)
 		}
-	})
-	if err != nil {
+	}
+	list := m.objectNames
+	if !m.cfg.AsOf.IsZero() {
+		list = m.versionNames
+	}
+	if err := list(ctx, prefix, add); err != nil {
 		return nil, fmt.Errorf("backup: replica names: %w", err)
 	}
 	slices.Sort(names)
 	return slices.Compact(names), nil // a provider may repeat a prefix on the next page, as gofakes3 does
+}
+
+// objectNames hands the first path elements under prefix to name.
+func (m *Manager) objectNames(ctx context.Context, prefix string, name func(string)) error {
+	api, err := m.multipart(ctx)
+	if err != nil {
+		return err
+	}
+	objs, ok := api.(objectsAPI)
+	if !ok {
+		return errors.New("the S3 client cannot list objects")
+	}
+	in := &s3.ListObjectsV2Input{Bucket: aws.String(m.cfg.Bucket), Prefix: aws.String(prefix), Delimiter: aws.String("/")}
+	return listObjects(ctx, objs, in, func(out *s3.ListObjectsV2Output) {
+		for _, p := range out.CommonPrefixes {
+			name(aws.ToString(p.Prefix))
+		}
+	})
 }
 
 // deleteKeys deletes keys, 1,000 a request. A key that is gone already

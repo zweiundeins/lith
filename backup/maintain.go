@@ -160,8 +160,12 @@ func countDeletes(client litestream.ReplicaClient) (litestream.ReplicaClient, *d
 
 // MaintainAll runs one maintenance pass on every attached replica, as of now:
 // a full snapshot when the newest is older than the snapshot interval, then
-// pruning of the history older than the retention window.
+// pruning of the history older than the retention window. With Config.AsOf
+// set nothing can be attached, and the result is one error under "".
 func (m *Manager) MaintainAll(ctx context.Context, now time.Time) map[string]error {
+	if err := m.readOnly(); err != nil {
+		return map[string]error{"": fmt.Errorf("backup: maintain: %w", err)}
+	}
 	return m.maintainPass(ctx, m.attachedNames(), 1, 0, func(name string) (bool, error) {
 		return m.maintainAttached(ctx, name, now)
 	})
@@ -173,9 +177,14 @@ func (m *Manager) MaintainAll(ctx context.Context, now time.Time) map[string]err
 // pass, for Status. Its failure is logged as a warning, since the next pass
 // retries it, and as an error from its third failed pass in a row on. The
 // names not attached that fail are logged once per pass, as a count with the
-// first few names, by the same rule, and so is a failure of opt.Names.
+// first few names, by the same rule, and so is a failure of opt.Names. With
+// Config.AsOf set it logs an error and returns.
 func (m *Manager) RunMaintenanceLoop(ctx context.Context, opt MaintenanceOptions) {
 	if !m.enabled {
+		return
+	}
+	if err := m.readOnly(); err != nil {
+		m.log.Error("backup: no maintenance runs", "error", err)
 		return
 	}
 	var wg sync.WaitGroup

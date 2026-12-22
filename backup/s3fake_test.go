@@ -28,7 +28,11 @@ func fakeS3(t *testing.T) http.Handler {
 	if err := backend.CreateBucket("lith"); err != nil {
 		t.Fatal(err)
 	}
-	next := gofakes3.New(backend, gofakes3.WithLogger(gofakes3.DiscardLog())).Server()
+	return serveFake(backend)
+}
+
+func serveFake(backend gofakes3.Backend) http.Handler {
+	next := gofakes3.New(backend, gofakes3.WithLogger(gofakes3.DiscardLog()), gofakes3.WithTimeSkewLimit(0)).Server()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || !r.URL.Query().Has("uploads") {
 			next.ServeHTTP(w, r)
