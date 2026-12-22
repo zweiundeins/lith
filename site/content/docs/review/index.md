@@ -326,11 +326,13 @@ rg -n 'live\.Spec\{' --type go
 
 ### A shared view that every tab gets for itself
 
-A view that many people watch is one view, keyed by what it shows, with what is personal in the tab's own view. The hub then renders it once, and compresses it once for eight or more zstd streams. A tab or session id in the key of a view whose HTML is the same for everyone undoes both, and a `WriteTick` that adds to every frame undoes the second ([Streams](/docs/guides/streams)).
+A view that many people watch is one view, keyed by what it shows, with what is personal in the tab's own view. The hub then renders it once, and compresses it once for eight or more zstd streams. A tab or session id in the key of a view whose HTML is the same for everyone undoes both, and a `WriteTick` that adds to every frame without need undoes the second ([Streams](/docs/guides/streams)).
 
 ### A frame that is not bytes
 
 The hub hashes a `[]byte` frame, so that an unchanged one is not sent, and can compress it once for all viewers. A Render that returns another type gets neither.
+
+A typed frame whose `Write` or `WriteTick` sends each stream only the parts it lacks is a design of its own, not a mistake: it trades both for smaller patches. Where hundreds of people watch such a view, measure it against one `[]byte` frame with the app's load test: CPU, bytes and the browser's morph.
 
 ### Streams without a memory limit
 

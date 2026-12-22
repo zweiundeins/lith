@@ -246,10 +246,13 @@ pattern matches.
   what is personal in the tab's own view: the hub then renders and compresses
   it once for all of them (`references/performance.md`). Look for a tab or
   session id in the key of a view whose HTML is the same for everyone, and for
-  a `WriteTick` that adds to every frame.
+  a `WriteTick` that adds to every frame without need.
 - A view's Render returns `[]byte`. The hub hashes such a frame, so that an
   unchanged one is not sent, and can compress it once for all viewers; any
-  other type gets neither.
+  other type gets neither. A typed frame whose `Write` or `WriteTick` sends
+  each stream only the parts it lacks is no finding: it trades both for smaller
+  patches. Where hundreds watch such a view, measure it against one `[]byte`
+  frame with the app's load test: CPU, bytes and the browser's morph.
 - The process has a memory limit the hub can see: `GOMEMLIMIT`, a limit on the
   container or unit, or `sse.BudgetOptions.Limit`. Without one the streams'
   budget takes a quarter of the machine's memory, and the hub logs a warning
