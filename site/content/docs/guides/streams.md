@@ -3,11 +3,11 @@ title: Streams and compression
 nav: Streams
 headline: Streams: compression per stream within a budget
 summary: Each stream compresses its frames with an encoder of its own, or many share one for the same view. Pick the window by the largest frame, share memory through the budget, let idle streams hibernate, and leave small events uncompressed.
-description: Each SSE stream compresses with its own encoder: pick the window by the largest frame, share memory through the budget, and let idle streams hibernate.
+description: SSE streams compress on their own or share one encoder for a view: pick the window, share memory through the budget, let idle streams hibernate.
 order: 7
 ---
 
-Every tab holds one open stream, and every stream compresses what it sends with an encoder of its own. The encoder's window spans the whole stream: a frame that repeats most of the frame before refers back to it and costs a few hundred bytes, which is what makes rendering whole regions affordable ([Hypermedia](/docs/concepts/hypermedia)). The window is also memory, held for as long as the tab stays open.
+Every tab holds one open stream, and a stream compresses what it sends with an encoder of its own, unless many tabs [share one](#one-encoder-for-a-shared-view). The encoder's window spans the whole stream: a frame that repeats most of the frame before refers back to it and costs a few hundred bytes, which is what makes rendering whole regions affordable ([Hypermedia](/docs/concepts/hypermedia)). The window is also memory, held for as long as the tab stays open.
 
 ## The encodings
 
@@ -43,7 +43,7 @@ Each write to a stream gets its own deadline, `WriteTimeout`: a client that does
 
 When eight or more zstd streams watch a view whose frames are `[]byte`, the hub compresses each new frame once and all of them send the same bytes. With 1,000 tabs on one board, that is one encoder instead of 1,000. There is nothing to set.
 
-A stream takes part while all it writes is that view's frames, each of them, unchanged. It leaves with any other write, such as a frame of the tab's own view, a notice, an acknowledgement or a tailored frame, and when it misses a frame. It then compresses for itself for the next 100 frames of the view, and joins again after them. So keep what is personal in the tab's own view, which changes only when that person does something, and out of a `WriteTick` that adds to every frame.
+A stream takes part while all it writes is that view's frames, each of them, unchanged. It leaves with any other write, such as a frame of the tab's own view, a notice, an acknowledgement or a tailored frame, and when it misses a frame. It then compresses for itself for the next 100 frames of the view, and joins again after them. A stream joins where the shared encoder starts afresh: at once while most of the view's streams are new, else within 100 frames. Until then it compresses for itself, so after a deploy the CPU can take 100 frames to settle. So keep what is personal in the tab's own view, which changes only when that person does something, and out of a `WriteTick` that adds to every frame.
 
 A heartbeat, also one with `HeartbeatSignal`, keeps a stream in. Brotli and gzip streams, and those with `Slow`, mostly compress for themselves: brotli and gzip bodies cannot take up a shared encoder's output, and a slow stream skips frames. Nothing that one stream writes besides reaches another.
 
