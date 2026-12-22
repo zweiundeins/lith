@@ -255,11 +255,12 @@ type BudgetStats struct {
 	// Reserved is what the open streams hold: their tiers, 32 KiB each
 	// besides, and Frames.
 	Reserved int64
-	Frames   int64 // booked through Hold: the frames a live hub keeps
+	Frames   int64 // booked through Hold: the frames a live hub keeps, and the encoders it shares among streams
 	// Streams counts the open streams by what they hold: a tier such as
 	// "zstd 2^19", "zstd 2^17 low memory" or "br q4 2^18"; "zstd asleep"
 	// for zstd streams without an encoder (before their first write,
-	// hibernating, or, without Refuse, waiting for room); "identity" for
+	// hibernating, sharing a live hub's, or, without Refuse, waiting for
+	// room); "identity" for
 	// streams that go out uncompressed.
 	Streams  map[string]int
 	Refused  int64 // streams turned away since NewBudget
@@ -516,7 +517,7 @@ Sent reports the bytes of events written to the stream and the bytes that went o
 func (s *Stream) Tier() (name string, heap int64)
 ```
 
-Tier names what the stream's encoder holds now, as BudgetStats.Streams counts it: "zstd 2^19", "zstd 2^18 low memory", "br q4 2^18" or "gzip"; "zstd asleep" while a zstd stream has no encoder (before its first write, while it hibernates, or while its budget has no room for it); "identity" when it goes out uncompressed. heap is what the stream's budget reserves for the encoder: 0 without a budget, and for a stream asleep or uncompressed, but for an asleep one, with BudgetOptions.Refuse, the heap of the least tier that holds its frame. A brotli stream with a budget holds quality 3 at 2^16 until its first write picks its tier, with Refuse quality 3 at the window that holds its frame.
+Tier names what the stream's encoder holds now, as BudgetStats.Streams counts it: "zstd 2^19", "zstd 2^18 low memory", "br q4 2^18" or "gzip"; "zstd asleep" while a zstd stream has no encoder (before its first write, while it hibernates, while a live hub compresses its frames for many streams at once, or while its budget has no room for it); "identity" when it goes out uncompressed. heap is what the stream's budget reserves for the encoder: 0 without a budget, and for a stream asleep or uncompressed, but for an asleep one, with BudgetOptions.Refuse, the heap of the least tier that holds its frame. A brotli stream with a budget holds quality 3 at 2^16 until its first write picks its tier, with Refuse quality 3 at the window that holds its frame.
 
 #### func (*Stream) Upgrade {#Stream.Upgrade}
 

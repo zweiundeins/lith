@@ -16,7 +16,7 @@ for Go, SQLite and Datastar apps, built by [zwei und eins gmbh](https://zweiunde
   by Datastar; no client state predicts the server.
 - **Ticks:** commits mark views dirty, and each changed view renders once per
   tick for everyone who watches it.
-- **Hypermedia:** frames go out over SSE, each stream compressed on its own.
+- **Hypermedia:** frames go out over SSE, compressed per stream, or once for all the tabs on a view.
 
 lith owns the runtime and nothing above it: routing stays with `net/http`,
 HTML with templ, and each app keeps its own pages and domain model.

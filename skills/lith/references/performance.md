@@ -132,6 +132,12 @@ i5-13500 core, 2026-10-12:
   so a deploy's reconnect herd hands encoders on instead of each holding
   one; it costs one frame without history per connection. bench/budget has
   the numbers.
+- A `live` hub compresses a `[]byte` view that eight or more zstd streams
+  watch once for all of them: 1,000 viewers hold one encoder. A stream takes
+  part while it writes that view's every frame, alone and unchanged: put what
+  is personal in the tab's own view, which changes rarely, not in a
+  `WriteTick` that adds to every frame. After a write of its own a stream
+  compresses for itself for 100 frames of the view.
 - Never hold a lock or a slot while writing to the network; give every write a
   deadline.
 

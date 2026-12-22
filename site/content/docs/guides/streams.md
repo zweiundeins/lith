@@ -2,7 +2,7 @@
 title: Streams and compression
 nav: Streams
 headline: Streams: compression per stream within a budget
-summary: Each stream compresses its frames with an encoder of its own. Pick the window by the largest frame, share memory through the budget, let idle streams hibernate, and leave small events uncompressed.
+summary: Each stream compresses its frames with an encoder of its own, or many share one for the same view. Pick the window by the largest frame, share memory through the budget, let idle streams hibernate, and leave small events uncompressed.
 description: Each SSE stream compresses with its own encoder: pick the window by the largest frame, share memory through the budget, and let idle streams hibernate.
 order: 7
 ---
@@ -38,6 +38,14 @@ Chrome, Firefox and Edge accept zstd; Safari decodes it from version 26.3, and o
 ## Every write has a deadline
 
 Each write to a stream gets its own deadline, `WriteTimeout`: a client that does not take a frame in time loses its stream, and nobody else waits for it. So the HTTP server runs without a `WriteTimeout` of its own, which would cut every stream after that long. A stream holds a slot of the `Compress` semaphore only while it compresses, never while its bytes go out on the network, so a few stalled clients cannot hold up the others.
+
+## One encoder for a shared view
+
+When eight or more zstd streams watch a view whose frames are `[]byte`, the hub compresses each new frame once and all of them send the same bytes. With 1,000 tabs on one board, that is one encoder instead of 1,000. There is nothing to set.
+
+A stream takes part while all it writes is that view's frames, each of them, unchanged. It leaves with any other write, such as a frame of the tab's own view, a notice, an acknowledgement or a tailored frame, and when it misses a frame. It then compresses for itself for the next 100 frames of the view, and joins again after them. So keep what is personal in the tab's own view, which changes only when that person does something, and out of a `WriteTick` that adds to every frame.
+
+A heartbeat, also one with `HeartbeatSignal`, keeps a stream in. Brotli and gzip streams, and those with `Slow`, mostly compress for themselves: brotli and gzip bodies cannot take up a shared encoder's output, and a slow stream skips frames. Nothing that one stream writes besides reaches another.
 
 ## The window holds the largest frame
 
