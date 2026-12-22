@@ -171,7 +171,9 @@ type Options struct {
 	// that the heartbeat patches instead of sending a comment, which the
 	// page never sees: a watchdog on the page can then tell a stream that
 	// went quiet without closing. The heartbeat then goes out every
-	// Heartbeat, frames or not, and its number grows with every one.
+	// Heartbeat, frames or not, and its number grows with every one. A
+	// stream that shares its view's encoder may get one up to a Heartbeat
+	// late.
 	HeartbeatSignal string
 	// Hibernate is how long a stream may send no frame before it hibernates
 	// (sse.Stream.Hibernate): a zstd stream then gives its encoder back
