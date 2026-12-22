@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"io"
 	"reflect"
 
 	"github.com/zweiundeins/lith/internal/txctx"
+	msqlite "modernc.org/sqlite"
 )
 
 // stmtConnector opens the read pool's connections, each with a cache of
@@ -62,7 +64,8 @@ func (c *stmtConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if !ok {
 		return dc, nil // a driver without them goes without the cache
 	}
-	return &stmtConn{ctxConn: cc, max: c.max, stmts: make(map[string]*cachedStmt)}, nil
+	_, own := c.base.Driver().(*msqlite.Driver)
+	return &stmtConn{ctxConn: cc, max: c.max, stmts: make(map[string]*cachedStmt), ownTx: own}, nil
 }
 
 func (c *stmtConnector) Driver() driver.Driver { return c.base.Driver() }
@@ -89,17 +92,29 @@ var (
 	_ driver.RowsColumnTypeNullable         = (*cachedRows)(nil)
 	_ driver.RowsColumnTypePrecisionScale   = (*cachedRows)(nil)
 	_ driver.RowsNextResultSet              = (*cachedRows)(nil)
+	_ driver.RowsColumnScanner              = (*cachedScanRows)(nil)
 )
 
 // stmtConn is a read connection that keeps the statements its queries ran,
-// the max used last. Everything but QueryContext goes to the driver's
-// connection as it is. database/sql calls a connection, and the rows of
-// its queries, under one lock, so the cache needs no lock of its own.
+// the max used last. Everything but QueryContext and BeginTx goes to the
+// driver's connection as it is. database/sql calls a connection, and the
+// rows of its queries, under one lock, so the cache needs no lock of its
+// own.
 type stmtConn struct {
 	ctxConn
 	max   int
 	stmts map[string]*cachedStmt
 	lru   stmtList // the same statements, the one used last first
+
+	// The transactions' statements, beside the cache, prepared at their
+	// first use. A wrapped driver (ownTx false) sees BeginTx itself.
+	ownTx                   bool
+	begin, commit, rollback execStmt
+}
+
+type execStmt interface {
+	driver.Stmt
+	driver.StmtExecContext
 }
 
 // cachedStmt is a statement prepared on the connection, kept by its SQL.
@@ -132,9 +147,62 @@ func (c *stmtConn) QueryContext(ctx context.Context, query string, args []driver
 	if err != nil {
 		return nil, err
 	}
+	if sc, ok := rows.(driver.RowsColumnScanner); ok {
+		r := &cachedScanRows{cachedRows{Rows: rows, s: s}, sc}
+		s.rows = &r.cachedRows
+		return r, nil
+	}
 	s.rows = &cachedRows{Rows: rows, s: s}
 	return s.rows, nil
 }
+
+// BeginTx starts a transaction as the driver does, on statements that stay
+// prepared: the driver parses BEGIN and ROLLBACK for every transaction.
+func (c *stmtConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if !c.ownTx {
+		return c.ctxConn.BeginTx(ctx, opts)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.run(&c.begin, "BEGIN"); err != nil {
+		return nil, err
+	}
+	return connTx{c}, nil
+}
+
+// run executes a transaction's statement, prepared the first time. It
+// watches no context: a deferred BEGIN and a ROLLBACK take no lock.
+func (c *stmtConn) run(s *execStmt, query string) error {
+	if *s == nil {
+		ds, err := c.PrepareContext(context.Background(), query)
+		if err != nil {
+			return err
+		}
+		es, ok := ds.(execStmt)
+		if !ok {
+			ds.Close()
+			return errors.New("sqlite: the driver's statements have no ExecContext")
+		}
+		*s = es
+	}
+	_, err := (*s).ExecContext(context.Background(), nil)
+	return err
+}
+
+// connTx is a transaction on a stmtConn.
+type connTx struct{ c *stmtConn }
+
+func (t connTx) Commit() error {
+	err := t.c.run(&t.c.commit, "COMMIT")
+	if err != nil {
+		// database/sql expects no transaction after a Commit that failed.
+		_ = t.Rollback()
+	}
+	return err
+}
+
+func (t connTx) Rollback() error { return t.c.run(&t.c.rollback, "ROLLBACK") }
 
 // prepared returns query's statement, preparing it the first time, or nil
 // when the query should run on a statement of its own, which its rows
@@ -184,6 +252,11 @@ func (c *stmtConn) Close() error {
 	for c.lru.back != nil {
 		c.drop(c.lru.back)
 	}
+	for _, s := range []execStmt{c.begin, c.commit, c.rollback} {
+		if s != nil {
+			s.Close()
+		}
+	}
 	return c.ctxConn.Close()
 }
 
@@ -209,6 +282,19 @@ func (r *cachedRows) Close() error {
 		}
 	}
 	return err
+}
+
+// cachedScanRows are cachedRows of a driver that scans straight into the
+// caller's variables, which database/sql finds only on the rows it gets.
+type cachedScanRows struct {
+	cachedRows
+	sc driver.RowsColumnScanner
+}
+
+func (r *cachedScanRows) NextRow() error { return r.sc.NextRow() }
+
+func (r *cachedScanRows) ScanColumn(ctx driver.ScanContext, i int, dest any) error {
+	return r.sc.ScanColumn(ctx, i, dest)
 }
 
 func (r *cachedRows) ColumnTypeScanType(i int) reflect.Type {

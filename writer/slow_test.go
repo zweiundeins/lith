@@ -96,3 +96,21 @@ func TestSlowCommandOff(t *testing.T) {
 		t.Fatalf("logged %q", msgs)
 	}
 }
+
+// The watch goroutine sleeps while no batch runs, and a slow command that
+// comes then is logged all the same.
+func TestWatchSleepsWhileIdle(t *testing.T) {
+	log := &slowLog{}
+	f := start(t, sqlite.Options{}, Options{SlowCommand: 4 * time.Millisecond, Log: slog.New(log)})
+	for i := range 20 {
+		waitFor(t, "the watch goroutine to sleep", f.w.asleep.Load)
+		cmd := stuck{make(chan struct{})}
+		done := make(chan error, 1)
+		go func() { done <- f.w.Do(context.Background(), cmd) }()
+		waitFor(t, "the slow command's log line", func() bool { return len(log.get()) == 2*i+1 })
+		close(cmd.gate)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

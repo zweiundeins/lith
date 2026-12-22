@@ -211,7 +211,10 @@ type Writer struct {
 	ckptEnded atomic.Bool   // the checkpoint asked for ended
 	asked     bool          // a checkpoint was asked for, and its end not seen
 
-	run running
+	run    running
+	active atomic.Bool   // a batch is under way
+	asleep atomic.Bool   // watch waits for awake
+	awake  chan struct{} // a batch began while watch was asleep
 
 	batches, commands, failures, maxBatch, busyNanos atomic.Int64
 	published, dropped                               atomic.Int64
@@ -310,6 +313,7 @@ func New(db *sqlite.DB, opts Options) (*Writer, error) {
 		done:   make(chan struct{}),
 		stmts:  map[string]*list.Element{},
 		topics: map[string]struct{}{},
+		awake:  make(chan struct{}, 1),
 	}
 	if opts.CheckpointAside && w.mode == sqlite.CheckpointWriter {
 		if w.aside, err = db.Checkpointer(); err != nil {
@@ -642,6 +646,11 @@ func (w *Writer) apply(batch []*request) {
 		}
 		return
 	}
+	w.active.Store(true)
+	defer w.active.Store(false)
+	if w.asleep.Load() && w.asleep.CompareAndSwap(true, false) {
+		w.awake <- struct{}{}
+	}
 	start := time.Now()
 	if cap(w.errs) < len(batch) {
 		w.errs = make([]error, len(batch))
@@ -964,9 +973,11 @@ func (w *Writer) checkpointAside() {
 }
 
 // watch logs a command that runs longer than SlowCommand, until quit is
-// closed.
+// closed. It ticks only while batches run, so that many idle writers in
+// one process wake nobody.
 func (w *Writer) watch(quit <-chan struct{}) {
-	t := time.NewTicker(max(min(w.opts.SlowCommand/4, time.Second), time.Millisecond))
+	every := max(min(w.opts.SlowCommand/4, time.Second), time.Millisecond)
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
@@ -976,6 +987,22 @@ func (w *Writer) watch(quit <-chan struct{}) {
 			if cmd, took := w.run.slow(w.opts.SlowCommand); cmd != nil {
 				w.opts.Log.Warn("writer: slow command, every other command waits", "cmd", fmt.Sprintf("%T", cmd), "running", took)
 			}
+		}
+		if w.active.Load() {
+			continue
+		}
+		// apply sets active before it reads asleep, so one of the two sees
+		// the other.
+		w.asleep.Store(true)
+		if w.active.Load() && w.asleep.CompareAndSwap(true, false) {
+			continue
+		}
+		t.Stop()
+		select {
+		case <-quit:
+			return
+		case <-w.awake:
+			t.Reset(every)
 		}
 	}
 }
@@ -1049,26 +1076,32 @@ func (w *Writer) finish() error {
 // durations keeps the last batches' times.
 type durations struct {
 	mu sync.Mutex
-	d  [1024]time.Duration
+	d  []time.Duration // grows to maxDurations, so an idle writer keeps none
 	n  int
 }
 
+const maxDurations = 1024
+
 func (r *durations) add(d time.Duration) {
 	r.mu.Lock()
-	r.d[r.n%len(r.d)] = d
+	if len(r.d) < maxDurations {
+		r.d = append(r.d, d)
+	} else {
+		r.d[r.n%maxDurations] = d
+	}
 	r.n++
 	r.mu.Unlock()
 }
 
 func (r *durations) get() (last, p99 time.Duration) {
 	r.mu.Lock()
-	n := min(r.n, len(r.d))
+	n := len(r.d)
 	if n == 0 {
 		r.mu.Unlock()
 		return 0, 0
 	}
-	last = r.d[(r.n-1)%len(r.d)]
-	s := slices.Clone(r.d[:n])
+	last = r.d[(r.n-1)%maxDurations]
+	s := slices.Clone(r.d)
 	r.mu.Unlock()
 	slices.Sort(s)
 	return last, s[(n*99+99)/100-1]

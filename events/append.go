@@ -162,8 +162,9 @@ func state[K Key, C, E, S any](st *Store, tx *writer.Tx, d Decider[C, E, S], id 
 	}
 	defer rows.Close()
 	var last int64
+	sc := newRawScanner(rows, id.s.kind, key)
 	for rows.Next() {
-		ev, err := scanRaw(rows, id.s.kind, key)
+		ev, err := sc.scan()
 		if err != nil {
 			return s, 0, false, err
 		}

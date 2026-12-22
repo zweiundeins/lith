@@ -721,6 +721,120 @@ func TestColumnTypes(t *testing.T) {
 	}
 }
 
+// Read transactions run on one BEGIN, COMMIT and ROLLBACK per connection,
+// also after one whose context ended; a wrapping driver gets every BeginTx.
+func TestTransactionsKeepTheirStatements(t *testing.T) {
+	ctx := context.Background()
+	d := open(t, Options{Readers: 1})
+	exec(t, d.W, "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1)")
+	begin := func(d *DB) (s driver.Stmt) {
+		t.Helper()
+		c, err := d.R.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.Raw(func(dc any) error { s = dc.(*stmtConn).begin; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	const count = "SELECT count(*) FROM t"
+	want := 1
+	view := func() {
+		t.Helper()
+		err := d.View(ctx, func(tx *sql.Tx) error {
+			for range 2 { // the second read is after a commit, in the same snapshot
+				var n int
+				if err := tx.QueryRowContext(ctx, count).Scan(&n); err != nil || n != want {
+					return fmt.Errorf("%d rows, want %d: %v", n, want, err)
+				}
+				exec(t, d.W, "INSERT INTO t VALUES (2)")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += 2
+	}
+	view()
+	first := begin(d)
+	if first == nil {
+		t.Fatal("no BEGIN kept")
+	}
+
+	tx, err := d.R.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view()
+	if begin(d) != first {
+		t.Fatal("BEGIN prepared again")
+	}
+
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := d.R.BeginTx(ended, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("begin with an ended context: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	err = d.View(short, func(tx *sql.Tx) error {
+		var n int
+		return tx.QueryRowContext(short, "WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s) SELECT count(*) FROM s").Scan(&n)
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("an interrupted View: %v", err)
+	}
+	view()
+
+	name, n := countingDriver(t)
+	wrapped := open(t, Options{Driver: name, Readers: 1})
+	if err := wrapped.View(ctx, func(*sql.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if begin(wrapped) != nil {
+		t.Fatal("a wrapping driver did not get the BeginTx")
+	}
+	wrapped.Close()
+	n.check(t)
+}
+
+// Rows of the read pool scan numbers straight into the caller's variables,
+// as the driver's own do, without an allocation for each.
+func TestScanAllocatesNoNumbers(t *testing.T) {
+	ctx := context.Background()
+	d := open(t, Options{Readers: 1})
+	allocs := func(n int) float64 {
+		const query = "WITH RECURSIVE t(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM t LIMIT ?) SELECT i, i, i * 0.5 FROM t"
+		return testing.AllocsPerRun(10, func() {
+			rows, err := d.R.QueryContext(ctx, query, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var a, b int64
+			var f float64
+			for rows.Next() {
+				if err := rows.Scan(&a, &b, &f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := rows.Err(); err != nil || a != int64(999+n) || b != a || f != float64(a)/2 {
+				t.Fatalf("last row %d, %d, %v: %v", a, b, f, err)
+			}
+		})
+	}
+	// One a row is the slice of Scan's arguments.
+	if few, many := allocs(10), allocs(1010); many-few > 1100 {
+		t.Fatalf("1000 more rows took %.0f more allocations", many-few)
+	}
+}
+
 // Many goroutines read through a small pool with a small cache, nested,
 // with rows in flight, some until their context ends, while the write
 // connection commits.
