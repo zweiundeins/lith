@@ -758,3 +758,99 @@ func TestGroupTakesLateStreams(t *testing.T) {
 		}
 	}
 }
+
+// A stream that ends while others of its group wait to compress ends at once.
+func TestGroupLeaverDoesNotQueue(t *testing.T) {
+	slots := make(chan struct{}, 1)
+	h := start(t, Options{Tick: time.Millisecond, Heartbeat: time.Hour, SSE: sse.Options{Compress: slots}})
+	var version atomic.Int64
+	board := boardOf("a", 5, &version)
+	var clients []*client
+	for i := range 9 {
+		clients = append(clients, serve(h, Spec{ID: strconv.Itoa(i), Views: []View{board}}, sse.Zstd))
+	}
+	sent := int64(9)
+	change := func() {
+		version.Add(1)
+		h.Changed([]string{"a"})
+	}
+	for range 4 {
+		waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == sent })
+		time.Sleep(2 * time.Millisecond)
+		change()
+		sent += 9
+	}
+	waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == sent })
+	waitFor(t, "a group", func() bool { return h.inGroup("a") == 9 })
+	slots <- struct{}{} // other streams compress for a second
+	time.AfterFunc(time.Second, func() { <-slots })
+	change()
+	time.Sleep(20 * time.Millisecond)
+	began := time.Now()
+	for i, c := range clients[:4] {
+		if i < 2 {
+			c.cancel()
+		} else {
+			serve(h, Spec{ID: strconv.Itoa(i), Views: []View{board}}, sse.Zstd)
+		}
+	}
+	for i, c := range clients[:4] {
+		<-c.done
+		if d := time.Since(began); d > 500*time.Millisecond {
+			t.Errorf("stream %d ended after %v", i, d)
+		}
+	}
+}
+
+// A stream that watches its view again before it wrote anything else gets
+// the frame once more, but no heartbeat twice, and the others stay in step.
+func TestGroupWatchAgain(t *testing.T) {
+	for _, viewers := range []int{2, 3} { // the hub keeps no frame meanwhile, or keeps it
+		h := start(t, Options{Tick: time.Millisecond, Heartbeat: 10 * time.Millisecond, HeartbeatSignal: "_ping"})
+		h.shareMin = 2
+		var version atomic.Int64
+		board := boardOf("a", 50, &version)
+		var cs []*client
+		for i := range viewers {
+			cs = append(cs, serve(h, Spec{ID: strconv.Itoa(i), Views: []View{board}}, sse.Zstd))
+		}
+		sent := int64(viewers)
+		waitFor(t, "the first frame", func() bool { return h.Stats().FramesSent == sent })
+		change := func() {
+			version.Add(1)
+			sent += int64(viewers)
+			h.Changed([]string{"a"})
+			waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == sent })
+		}
+		first := len(cs[1].bytes())
+		change()
+		waitFor(t, "the group", func() bool { return h.inGroup("a") == viewers })
+		time.Sleep(35 * time.Millisecond) // heartbeats
+		h.Unwatch("0", "a")
+		h.Watch("0", board)
+		sent++
+		waitFor(t, "the frame again", func() bool { return h.Stats().FramesSent == sent })
+		time.Sleep(25 * time.Millisecond)
+		before := len(cs[1].bytes())
+		change()
+		if n := len(cs[1].bytes()) - before; n > first/2 {
+			t.Errorf("%d viewers: the next frame takes another stream %d bytes, its first %d", viewers, n, first)
+		}
+		h.stop()
+		for i, c := range cs {
+			c.returned(t)
+			out, err := whole(sse.Zstd, c.bytes())
+			if err != nil {
+				t.Error(err)
+			}
+			last := 0
+			for _, m := range groupBeats.FindAllStringSubmatch(out, -1) {
+				if n, _ := strconv.Atoi(m[1]); n <= last {
+					t.Errorf("%d viewers: stream %d got heartbeat %d after %d", viewers, i, n, last)
+				} else {
+					last = n
+				}
+			}
+		}
+	}
+}

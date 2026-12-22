@@ -13,7 +13,7 @@ import (
 
 func init() {
 	share.New = func(o any, min, every int) share.Group {
-		return &group{opt: o.(Options), min: min, every: every, epoch: 1}
+		return &group{opt: o.(Options), min: min, every: every, epoch: 1, turn: make(chan struct{}, 1)}
 	}
 	share.Offer = func(st any, g share.Group, n uint64, src []byte) {
 		s := st.(*Stream)
@@ -38,6 +38,10 @@ type group struct {
 	min   int // the streams it takes to start
 	every int // the most frames between two zstd frames while streams wait
 
+	// Taken in this order. Only one stream at a time waits for one of
+	// Options.Compress to make a part, and none holds mu meanwhile, so that
+	// the others can leave.
+	turn    chan struct{}
 	mu      sync.Mutex // held while a part is made
 	joined  int        // the streams in step
 	waiting int        // those that take up the next zstd frame
@@ -156,22 +160,25 @@ func (s *Stream) sendParts(own []byte, parts []part) error {
 // or another frame of the view lies between. own is the end of the zstd
 // frame of s itself, whose encoder it has then given back.
 func (g *group) take(s *Stream, o offer) (own []byte, parts []part, err error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	in := s.epoch == g.epoch
-	i := slices.IndexFunc(g.log, func(p part) bool { return p.n == o.n })
-	if i < 0 {
-		start := g.joined+g.waiting >= g.min
+	var in, start bool
+	var i int
+	slot, ok := g.lock(s, func() bool {
+		in = s.epoch == g.epoch
+		i = slices.IndexFunc(g.log, func(p part) bool { return p.n == o.n })
+		start = g.joined+g.waiting >= g.min
 		if g.enc != nil {
 			start = g.waiting > 0 && o.n-g.began >= g.gap
 		}
-		if o.n <= g.last || !start && !(in && g.beatsAfter(s.seq) == g.seq) {
+		return i < 0 && o.n > g.last && (start || in && g.beatsAfter(s.seq) == g.seq)
+	})
+	if !ok {
+		return nil, nil, s.ended() // it still has what it had, for Close
+	}
+	defer g.unlock(slot)
+	if i < 0 {
+		if !slot {
 			return nil, nil, nil
 		}
-		if !g.slot(s) {
-			return nil, nil, s.ended() // it still has what it had, for Close
-		}
-		defer g.free()
 		if start {
 			if own, err = s.yield(); err != nil {
 				return nil, nil, err
@@ -184,7 +191,7 @@ func (g *group) take(s *Stream, o offer) (own []byte, parts []part, err error) {
 	}
 	p := g.log[i]
 	switch {
-	case p.start && (in || i == len(g.log)-1):
+	case p.start && (in && s.seq < p.seq || !in && i == len(g.log)-1):
 		// A stream that joins behind a heartbeat could get it after a newer
 		// one of its own.
 		parts = g.log[i : i+1]
@@ -231,17 +238,51 @@ func (s *Stream) yield() ([]byte, error) {
 	return s.buf.Bytes(), nil
 }
 
-// slot waits for one of Options.Compress for s, which free gives back. It
-// reports false when s has ended.
-func (g *group) slot(s *Stream) bool {
-	if g.opt.Compress == nil {
-		return true
+// lock takes g.mu, and before it a slot of Options.Compress when s has a
+// part to make, which due says with g.mu held. The slot is for that part:
+// lock gives it back when another stream made the part meanwhile. It
+// reports false, with nothing taken, when s ended while it waited.
+func (g *group) lock(s *Stream, due func() bool) (slot, ok bool) {
+	g.mu.Lock()
+	if !due() {
+		return false, true
 	}
+	g.mu.Unlock()
 	select {
-	case g.opt.Compress <- struct{}{}:
-		return true
+	case g.turn <- struct{}{}:
 	case <-s.ctx.Done():
-		return false
+		return false, false
+	}
+	defer func() {
+		if !slot {
+			<-g.turn
+		}
+	}()
+	g.mu.Lock()
+	if !due() {
+		return false, true
+	}
+	g.mu.Unlock()
+	if g.opt.Compress != nil {
+		select {
+		case g.opt.Compress <- struct{}{}:
+		case <-s.ctx.Done():
+			return false, false
+		}
+	}
+	g.mu.Lock()
+	if !due() {
+		g.free()
+		return false, true
+	}
+	return true, true
+}
+
+func (g *group) unlock(slot bool) {
+	g.mu.Unlock()
+	if slot {
+		g.free()
+		<-g.turn
 	}
 }
 
@@ -416,19 +457,22 @@ func (s *Stream) beat(every time.Duration, event func() []byte) (time.Duration, 
 // beats returns the heartbeats that s lacks. When it has all, the group
 // makes one, unless its last is younger than every.
 func (g *group) beats(s *Stream, every time.Duration, event func() []byte) (parts []part, next time.Duration, err error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	var left time.Duration
+	slot, ok := g.lock(s, func() bool {
+		left = every - time.Since(g.beat)
+		return s.epoch == g.epoch && s.seq == g.seq && left <= 0
+	})
+	if !ok {
+		return nil, 0, s.ended()
+	}
+	defer g.unlock(slot)
 	if s.epoch != g.epoch {
 		return nil, 0, nil
 	}
 	if s.seq == g.seq {
-		if left := every - time.Since(g.beat); left > 0 {
+		if !slot {
 			return nil, left, nil
 		}
-		if !g.slot(s) {
-			return nil, 0, s.ended()
-		}
-		defer g.free()
 		if ok, err := g.add(s, false, 0, event()); !ok {
 			return nil, 0, err
 		}

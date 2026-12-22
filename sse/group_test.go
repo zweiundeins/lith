@@ -802,3 +802,114 @@ func TestGroupOutlivesAWaitingLeaver(t *testing.T) {
 		t.Errorf("%d streams share, want the one that stayed", joined)
 	}
 }
+
+// When the budget has no room for the group, a stream that gave its encoder
+// up for it goes on alone, its own zstd frame ended.
+func TestGroupWithoutRoom(t *testing.T) {
+	b := NewBudget(BudgetOptions{Limit: 64 << 20})
+	o := Options{Budget: b}
+	g := share.New(o, 1, 100)
+	s, rec := openTest(t, o)
+	want := ""
+	for i := 1; i <= 3; i++ {
+		if i == 2 {
+			b.SetLimit(1) // the group's first frame finds no room
+		}
+		writeFrame(t, s, g, i, table(5, i))
+		want += string(table(5, i))
+	}
+	if s.open {
+		t.Error("shared without room")
+	}
+	if got := plain(t, Zstd, rec.body.Bytes()); got != want {
+		t.Errorf("%d bytes of events, want %d", len(got), len(want))
+	}
+}
+
+// After a quiet spell streams that come take the group up at once again.
+func TestGroupForgetsRestarts(t *testing.T) {
+	const every = 8
+	g := share.New(Options{}, 1, every).(*group)
+	a, _ := openTest(t, Options{})
+	n := 0
+	next := func(streams ...*Stream) {
+		n++
+		src := table(5, n)
+		for _, s := range streams {
+			writeFrame(t, s, g, n, src)
+		}
+	}
+	come := func() (frames int) { // until a stream that comes now shares
+		s, _ := openTest(t, Options{})
+		defer s.Close()
+		for !s.open {
+			next(a, s)
+			frames++
+		}
+		return frames
+	}
+	for range 10 {
+		come()
+	}
+	if busy := come(); busy < every-1 {
+		t.Fatalf("a stream among many waited %d frames", busy)
+	}
+	for range 2 * every {
+		next(a)
+	}
+	if first, second := come(), come(); first > 2 || second > 2 {
+		t.Errorf("after a quiet spell two streams waited %d and %d frames", first, second)
+	}
+}
+
+// A stream that gets only some of the view's frames doesn't wait for the
+// group, and one behind with an older frame doesn't break it.
+func TestGroupSlowStream(t *testing.T) {
+	g := share.New(Options{}, 1, 1).(*group)
+	fast, _ := openTest(t, Options{})
+	slow, _ := openTest(t, Options{})
+	behind, _ := openTest(t, Options{})
+	var srcs [12][]byte
+	for i := 1; i < len(srcs); i++ {
+		srcs[i] = table(5, i)
+		writeFrame(t, fast, g, i, srcs[i])
+		if i%2 == 0 {
+			writeFrame(t, slow, g, i, srcs[i])
+			if _, waiting := g.Streams(); waiting > 0 && i > 2 {
+				t.Errorf("frame %d: a stream that gets every second frame waits for the group", i)
+			}
+		}
+	}
+	slow.Close()
+	writeFrame(t, behind, g, 9, srcs[9]) // it now waits
+	writeFrame(t, behind, g, 10, srcs[10])
+	if src := table(5, 12); !writeFrame(t, fast, g, 12, src) || g.last != 12 || g.log[len(g.log)-1].n != 12 {
+		t.Error("an older frame broke the group")
+	}
+	for i, p := range g.log[1:] {
+		if p.n > 0 && p.n < g.log[i].n {
+			t.Errorf("the group made frame %d after %d", p.n, g.log[i].n)
+		}
+	}
+}
+
+// Hibernate ends the zstd frame a stream shares, so that what the client
+// has is whole while the stream rests.
+func TestGroupHibernateEndsTheFrame(t *testing.T) {
+	g := share.New(Options{}, 1, 100)
+	s, rec := openTest(t, Options{})
+	for i := 1; i <= 3; i++ {
+		writeFrame(t, s, g, i, table(5, i))
+	}
+	if !s.open {
+		t.Fatal("the stream doesn't share")
+	}
+	if err := s.Hibernate(); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := zstd.NewReader(bytes.NewReader(rec.body.Bytes()), zstd.WithDecoderConcurrency(1))
+	defer d.Close()
+	if _, err := io.Copy(io.Discard, d); err != nil {
+		t.Errorf("the body of a stream at rest: %v", err)
+	}
+}
