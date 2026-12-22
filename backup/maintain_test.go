@@ -106,16 +106,24 @@ func snapshotDue(t *testing.T, m *Manager, name, path string) *sql.DB {
 }
 
 // TestDetachCancelsASlowSnapshot: a shutdown that detaches many databases
-// does not wait for their snapshots, and every final sync still happens.
+// cancels their snapshots, which would never end by themselves, and every
+// final sync still happens.
 func TestDetachCancelsASlowSnapshot(t *testing.T) {
 	t.Parallel()
 	m, h := hookedManager(t)
 	var entered sync.WaitGroup
 	entered.Add(4)
+	var cancelled atomic.Int64
+	giveUp := make(chan struct{}) // ends the uploads of a detach that waits for them
 	snapshot := func(ctx context.Context) error {
 		entered.Done()
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case <-ctx.Done():
+			cancelled.Add(1)
+			return ctx.Err()
+		case <-giveUp:
+			return errors.New("the snapshot was never cancelled")
+		}
 	}
 
 	type tenant struct {
@@ -137,13 +145,14 @@ func TestDetachCancelsASlowSnapshot(t *testing.T) {
 		}
 	}
 	entered.Wait()
-	start := time.Now()
-	for _, tn := range tenants {
+	guard := time.AfterFunc(2*time.Minute, func() { close(giveUp) })
+	defer guard.Stop()
+	for i, tn := range tenants {
 		mustExec(t, tn.db, `INSERT INTO notes (body) VALUES ('last word')`)
 		shutdown(t, tn.db, tn.detach)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("detaching took %v, want no wait for the snapshots", d)
+		if n := cancelled.Load(); n != int64(i+1) {
+			t.Errorf("t%d: %d snapshots cancelled once detach returned, want %d", i, n, i+1)
+		}
 	}
 	h.snapshot.Store(nil)
 	for i := range tenants {
