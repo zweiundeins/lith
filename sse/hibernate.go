@@ -31,6 +31,20 @@ func (s *Stream) Hibernate() error {
 	if s.ctx.Err() != nil {
 		return s.ended()
 	}
+	err := s.giveBack()
+	if err != nil {
+		return s.fail(err)
+	}
+	if s.buf.Len() > 0 {
+		err = s.send(s.buf.Bytes())
+	}
+	s.buf = bytes.Buffer{}
+	return err
+}
+
+// giveBack ends the stream's zstd frame in s.buf, gives its encoder to the
+// pool and its tier to its budget, and leaves the stream asleep.
+func (s *Stream) giveBack() error {
 	e := s.enc.(*zstd.Encoder)
 	s.buf.Reset()
 	var err error
@@ -44,13 +58,6 @@ func (s *Stream) Hibernate() error {
 	if b := s.opt.Budget; b != nil {
 		s.tier = b.sleep(s.tier, s.opt, s.frame)
 	}
-	if err != nil {
-		return s.fail(err)
-	}
-	if s.buf.Len() > 0 {
-		err = s.send(s.buf.Bytes())
-	}
-	s.buf = bytes.Buffer{}
 	return err
 }
 
@@ -74,6 +81,11 @@ func (s *Stream) Ping(events ...[]byte) error {
 		return s.ended()
 	}
 	s.in += int64(n)
+	if s.group != nil && len(events) == 1 && bytes.Equal(events[0], silence) {
+		// The page can't tell a comment from no event, and the stream stays
+		// in its group.
+		return s.transmit(emptyBlock)
+	}
 	return s.send(rawFrame(events, n)...)
 }
 

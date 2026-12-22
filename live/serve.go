@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/zweiundeins/lith/internal/share"
 	"github.com/zweiundeins/lith/internal/shutdown"
 	"github.com/zweiundeins/lith/sse"
 )
@@ -604,6 +605,8 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 			s.mu.Unlock()
 		}
 	}()
+	m := member{h: h, s: s, idle: idle}
+	defer m.leave()
 	var batch, stale []offer
 	var parts [][]byte
 	var frames []Frame
@@ -627,21 +630,25 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 		full := window > 0 && s.written-s.acked >= window && now.Sub(s.heard) < AckTimeout
 		freed := s.full && !full
 		s.full = full
+		var beat *share.Frame // a heartbeat of the stream's group
 		if wait == 0 && !full {
 			for _, w := range s.watches {
 				if w.next == nil {
+					if w.packed != nil {
+						beat, w.packed = w.packed, nil
+					}
 					continue
 				}
 				// A frame that waited for the window while its view's
 				// render was deferred is older than the view: the next
 				// tick renders a newer one.
 				if freed && w.v.deferred.Load() {
-					stale = append(stale, offer{w, w.next})
-					w.next = nil
+					stale = append(stale, offer{w: w, f: w.next})
+					w.next, w.packed = nil, nil
 					continue
 				}
-				batch = append(batch, offer{w, w.next})
-				w.next, w.sent = nil, now
+				batch = append(batch, offer{w, w.next, w.packed})
+				w.next, w.packed, w.sent = nil, nil, now
 			}
 			if len(stale) > 0 {
 				s.unqueue(stale)
@@ -656,7 +663,13 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 		if full {
 			heard = s.heard
 		}
+		gone := m.w != nil && m.w.gone
 		s.mu.Unlock()
+		if gone && m.in {
+			m.fallOut()
+		} else if gone {
+			m.leave()
+		}
 		h.resume(batch)
 		if len(stale) > 0 {
 			h.dropped.Add(int64(len(stale)))
@@ -676,8 +689,22 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 			stall = stallTimer.C
 		}
 
+		if beat != nil {
+			ok, err := share.Beat(st, beat)
+			if err != nil {
+				return err
+			}
+			if ok {
+				m.beaten()
+			}
+		}
 		_, wire := st.Sent()
 		wrote := false
+		m.offer(st, batch)
+		var one *watch // the view of the one new frame
+		if len(batch) == 1 {
+			one = batch[0].w
+		}
 		for _, o := range batch {
 			if len(owed) > 0 {
 				owed = slices.DeleteFunc(owed, func(w *watch) bool { return w == o.w })
@@ -786,7 +813,9 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 				return err
 			}
 		}
-		if _, now := st.Sent(); now != wire {
+		_, sent := st.Sent()
+		m.wrote(st, one, sent != wire)
+		if sent != wire {
 			if h.ping == nil {
 				idle.Reset(h.heartbeat)
 			}
@@ -803,11 +832,24 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 		case <-stall:
 		case <-idle.C:
 			// A stream that hibernates stays asleep.
-			if err := st.Ping(h.beat()); err != nil {
+			ev, n := h.beat()
+			if err := st.Ping(ev); err != nil {
 				return err
 			}
+			m.pinged = n
+			m.wrote(st, nil, false)
 			idle.Reset(h.heartbeat)
 		case <-rest:
+			if m.in {
+				if restFor < h.hibernate {
+					// It holds no encoder that another stream could take.
+					restFor = h.hibernate
+					restTimer.Reset(restFor)
+					continue
+				}
+				m.rest()
+				continue
+			}
 			if err := st.Hibernate(); err != nil {
 				return err
 			}
@@ -977,13 +1019,4 @@ func (s *stream) waiting() bool {
 		}
 	}
 	return false
-}
-
-// beat is a heartbeat: a comment, or a patch of the heartbeat signal.
-func (h *Hub) beat() []byte {
-	if h.ping == nil {
-		return heartbeat
-	}
-	b := strconv.AppendInt(slices.Clone(h.ping), h.pings.Add(1), 10)
-	return sse.PatchSignals(append(b, '}'), false)
 }

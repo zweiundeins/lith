@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
+
+	"github.com/zweiundeins/lith/internal/share"
 )
 
 // chromiumPage reads three streams with fetch, as Datastar does, and posts
@@ -24,7 +26,7 @@ const chromiumPage = `<!doctype html><title>frames</title>
 <img src="/wait" alt="" hidden>
 <script type="module">
 const out = {}
-for (const name of ["hibernate", "raw", "brotli-one", "brotli"]) {
+for (const name of ["hibernate", "raw", "group", "brotli-one", "brotli"]) {
   const got = []
   try {
     const res = await fetch("/stream/" + name)
@@ -91,7 +93,7 @@ func TestChromiumDecodesFrames(t *testing.T) {
 	chrome := findChromium(t)
 	var mu sync.Mutex
 	acks := map[string]chan string{}
-	for _, name := range []string{"hibernate", "raw", "brotli-one", "brotli"} {
+	for _, name := range []string{"hibernate", "raw", "group", "brotli-one", "brotli"} {
 		acks[name] = make(chan string)
 	}
 	accepted := map[string]string{}
@@ -201,6 +203,50 @@ func TestChromiumDecodesFrames(t *testing.T) {
 		}
 		hog.Close()
 	})
+	mux.HandleFunc("GET /stream/group", func(w http.ResponseWriter, r *http.Request) {
+		o := Options{ZstdWindow: 23} // the largest a browser takes
+		g := share.New(o)
+		defer g.Close()
+		s, err := Open(w, r, o)
+		if err != nil {
+			fail("group: %v", err)
+			return
+		}
+		defer s.Close()
+		if err := s.Write(chromiumEvent("group", 0)); err != nil || !await("group", chromiumEvent("group", 0)) {
+			return
+		}
+		for i := 1; i < 14; i++ {
+			e := chromiumEvent("group", i)
+			switch i {
+			case 5, 9: // the stream's own, which ends the group's frame
+				if err := s.Write(e); err != nil || !await("group", e) {
+					fail("group: event %d: %v", i, err)
+					return
+				}
+				continue
+			case 12: // a heartbeat signal of the group
+				if ok, err := share.Beat(s, g.Compress(false, nil, e)); !ok || err != nil || !await("group", e) {
+					fail("group: heartbeat: %v %v", ok, err)
+					return
+				}
+				continue
+			}
+			f := g.Compress(i == 1 || i == 7 || i == 10, e)
+			share.Offer(s, e, f)
+			if err := s.Write(e); err != nil || !await("group", e) {
+				fail("group: event %d: %v", i, err)
+				return
+			}
+			if _, in := share.Wrote(s); in != (i != 6) {
+				fail("group: event %d went out shared: %v", i, in)
+			} else if in { // an empty block, between two events
+				if err := s.Ping(silence); err != nil {
+					fail("group: %v", err)
+				}
+			}
+		}
+	})
 	// One brotli stream with two events: brotli itself decodes.
 	mux.HandleFunc("GET /stream/brotli-one", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -289,7 +335,7 @@ func TestChromiumDecodesFrames(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	t.Logf("%s, Accept-Encoding %q (brotli's %q)", out["userAgent"], accepted["hibernate"], accepted["brotli"])
-	for name, n := range map[string]int{"hibernate": 7, "raw": 6, "brotli-one": 2} {
+	for name, n := range map[string]int{"hibernate": 7, "raw": 6, "group": 14, "brotli-one": 2} {
 		var r struct {
 			Events   []int
 			Encoding string

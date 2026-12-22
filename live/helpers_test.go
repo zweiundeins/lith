@@ -235,6 +235,7 @@ type client struct {
 	body     bytes.Buffer
 	deadline time.Time
 	stalled  bool
+	failed   bool          // a write ran out of time
 	blocked  chan struct{} // closed when a write first blocks
 }
 
@@ -268,6 +269,9 @@ func (c *client) Write(p []byte) (int, error) {
 		d := c.deadline
 		c.mu.Unlock()
 		if !d.IsZero() && !time.Now().Before(d) {
+			c.mu.Lock()
+			c.failed = true
+			c.mu.Unlock()
 			return 0, os.ErrDeadlineExceeded
 		}
 		time.Sleep(time.Millisecond)

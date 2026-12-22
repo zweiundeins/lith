@@ -43,6 +43,7 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/zweiundeins/lith/internal/share"
 	"github.com/zweiundeins/lith/internal/shutdown"
 )
 
@@ -140,6 +141,13 @@ type Stream struct {
 	low      bool      // a zstd stream whose window is below its frame
 	accepts  string    // the coding the client takes, whatever the budget gave
 	up       *mover    // the stream's place among its budget's movers, from Upgrade
+
+	// The group whose zstd frame the client's decoder is in, nil while the
+	// stream compresses for itself, and the last of its frames it wrote.
+	// Such a stream is asleep: it has no encoder.
+	group   share.Group
+	seq     uint64
+	offered offered
 
 	mu      sync.Mutex
 	writing bool      // a write is under way
@@ -248,7 +256,8 @@ func (s *Stream) Sent() (events, wire int64) { return s.in, s.out }
 // Tier names what the stream's encoder holds now, as BudgetStats.Streams
 // counts it: "zstd 2^19", "zstd 2^18 low memory", "br q4 2^18" or "gzip";
 // "zstd asleep" while a zstd stream has no encoder (before its first
-// write, while it hibernates, or while its budget has no room for it);
+// write, while it hibernates, while a live hub compresses its frames for
+// many streams at once, or while its budget has no room for it);
 // "identity" when it goes out uncompressed. heap is what the stream's
 // budget reserves for the encoder: 0 without a budget, and for a stream
 // asleep or uncompressed, but for an asleep one, with
@@ -293,6 +302,11 @@ func (s *Stream) Write(events ...[]byte) error {
 	}
 	if n == 0 {
 		return nil
+	}
+	if s.offered.take(events) {
+		if ok, err := s.writeShared(s.offered.frame, s.offered.src); ok {
+			return err
+		}
 	}
 	if s.ctx.Err() != nil {
 		return s.ended()
@@ -493,7 +507,7 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 			if err == nil && s.buf.Len() > 0 {
 				err = s.send(s.buf.Bytes())
 			}
-		} else if n > 0 {
+		} else if n > 0 || s.group != nil {
 			s.in += int64(n)
 			if s.asleep {
 				err = s.send(rawFrame(events, n)...)
@@ -513,7 +527,7 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 	}
 	s.stop()
 	s.stop = nil
-	s.enc = nil
+	s.enc, s.group = nil, nil
 	s.buf = bytes.Buffer{}
 	if s.err == nil {
 		s.err = ErrClosed
@@ -529,10 +543,20 @@ func (s *Stream) CloseWith(events ...[]byte) error {
 // handler, and loses its stream instead, which retry 'error' reopens.
 const endTimeout = 250 * time.Millisecond
 
-// send writes chunks to the client and flushes them under a write
+// send writes chunks of the stream's own to the client. A stream in a
+// group's zstd frame ends that frame first, and so leaves the group.
+func (s *Stream) send(chunks ...[]byte) error {
+	if s.group != nil {
+		s.group = nil
+		chunks = append([][]byte{endFrame}, chunks...)
+	}
+	return s.transmit(chunks...)
+}
+
+// transmit writes chunks to the client and flushes them under a write
 // deadline, which it clears afterwards: HTTP/2 resets a stream when its
 // deadline passes, even while nothing is being written.
-func (s *Stream) send(chunks ...[]byte) error {
+func (s *Stream) transmit(chunks ...[]byte) error {
 	timeout := s.opt.WriteTimeout
 	if s.byServer() {
 		timeout = min(timeout, endTimeout)

@@ -53,6 +53,14 @@
 // and hash once the stream has the frame: a render that repeats it goes
 // to no stream, and a stream that joins gets a frame rendered in the next
 // tick. A frame that is not []byte has no hash, and the hub keeps it.
+//
+// A view that eight or more zstd streams watch compresses each new
+// []byte frame once, and those streams send the same bytes. A stream does
+// so while it writes that view's every frame, each alone and unchanged. A
+// frame of another view, a notice, an acknowledgement, a tailored write
+// or a missed frame makes it compress for itself again, with an encoder
+// of its own, for its next 100 frames of the view or more. Nothing a
+// stream writes besides reaches the others.
 package live
 
 import (
@@ -70,6 +78,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zweiundeins/lith/internal/share"
 	"github.com/zweiundeins/lith/sse"
 )
 
@@ -340,6 +349,10 @@ type Hub struct {
 	log           *slog.Logger
 	onTick        func(time.Duration)
 	sse           sse.Options
+	groupMin      int // the constants of group.go, which tests change
+	restartAfter  int
+	rejoinAfter   int
+	groups        atomic.Int32  // views with a group
 	sampleFor     time.Duration // how long tick durations are sampled after an overrun
 
 	done    context.Context // ends when the hub stops
@@ -424,6 +437,8 @@ type view struct {
 	// The Render of a stream that replaced its ID's, for the next render;
 	// guarded by Hub.mu.
 	adopt func(ctx context.Context, tx *sql.Tx) (any, error)
+
+	shared sharedView
 }
 
 // watch is one stream watching one view.
@@ -437,6 +452,12 @@ type watch struct {
 	gone bool      // unwatched, guarded by s.mu
 	sent time.Time // when the stream last took a frame of the view, with Spec.Slow; guarded by s.mu
 	done bool      // owed when a render of the view ended without a frame, which failed or returned nil; guarded by s.mu
+
+	// packed is next as the view's group compressed it, or alone a heartbeat
+	// of the group. joined: the stream is in step with the group. Guarded by
+	// s.mu.
+	packed *share.Frame
+	joined bool
 }
 
 type stream struct {
@@ -568,6 +589,9 @@ func New(o Options) *Hub {
 		log:           o.Log,
 		onTick:        o.OnTick,
 		sse:           o.SSE,
+		groupMin:      groupMin,
+		restartAfter:  restartAfter,
+		rejoinAfter:   rejoinAfter,
 		sampleFor:     20 * time.Second,
 		done:          done,
 		stop:          stop,
@@ -785,7 +809,7 @@ func (h *Hub) Unwatch(streamID, key string) bool {
 	w := s.watches[i]
 	marked := h.drop(w)
 	s.mu.Lock()
-	w.gone, w.next = true, nil
+	w.gone, w.next, w.packed = true, nil, nil
 	s.watches = slices.Delete(s.watches, i, i+1)
 	for j, o := range s.held {
 		if o.waits && o.view == key {
@@ -794,6 +818,7 @@ func (h *Hub) Unwatch(streamID, key string) bool {
 	}
 	s.mu.Unlock()
 	h.mu.Unlock()
+	s.poke() // it leaves the view's group
 	if marked {
 		h.poke()
 	}
