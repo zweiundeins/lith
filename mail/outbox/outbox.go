@@ -22,8 +22,8 @@
 // the commit that records it, the row is due again. Both copies carry the
 // same Message-ID. An ordinary stop does not do it: Run waits for the answer
 // of the mail under way, for up to five seconds. A server that takes a mail
-// and does not answer within three minutes gets it once more, and then never
-// again: that mail ends as Failed.
+// and does not answer within three minutes gets it again after an hour, and
+// once more two hours later: then the mail ends as Failed.
 //
 // Run one Outbox per database.
 // While two processes overlap in a deploy both may run: each mail is
@@ -68,7 +68,9 @@ const (
 
 // The table: address is Mail.To as given, recipient its bare address, for the
 // limit, Forget and List; attempts of which the server never confirmed the mail
-// are also counted in unconfirmed. The table is created in the first command that needs it,
+// are also counted in unconfirmed. A later version adds a column in tables, with
+// ALTER TABLE where it is missing, and with a DEFAULT: after a rollback the
+// binary before it goes on inserting. The table is created in the first command that needs it,
 // as writer.Once creates lith_ops. Times are unix seconds; 0 is none.
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS lith_mail (
@@ -135,7 +137,8 @@ type Mail struct {
 	To   string // "ada@example.com" or "Ada <ada@example.com>"
 	Kind string // which mail it is, for Render
 	// Key is the app's own reference, such as "person:7", for Pending,
-	// LastSent and Forget. It may be empty.
+	// LastSent and Forget. It may be empty. Name the person, not a group or
+	// an account: Pending takes two mails of one key and kind for the same.
 	Key  string
 	Data []byte // JSON, or any other text
 	// Urgent mails go first and may use the last tenth of the limits: for
@@ -248,6 +251,7 @@ func LastSent(ctx context.Context, q sqlite.Querier, key, kind string) (time.Tim
 // Forget deletes every mail of key and every mail to the address to, in any
 // state: for a person whose account is deleted. An empty key or address
 // matches nothing, and a name beside an address makes no difference.
+// The deleted mails no longer count towards the Limits.
 func Forget(tx *writer.Tx, key, to string) error {
 	if err := tables(tx); err != nil {
 		return err

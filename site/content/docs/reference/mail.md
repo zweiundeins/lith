@@ -198,7 +198,7 @@ type Sender interface {
 }
 ```
 
-A Sender delivers a message. How it fails tells a queue what to do next: Refused gives the mail up, Deferred and Unconfirmed concern this mail alone, and any other error means that the server cannot be used now.
+A Sender delivers a message. How it fails tells a queue what to do next: Refused gives the mail up, Deferred concerns this mail alone, Unconfirmed is to be retried late and seldom, and any other error means that the server cannot be used now.
 
 ### type SenderFunc {#SenderFunc}
 
@@ -222,7 +222,7 @@ Send calls f.
 type Unconfirmed struct{ Err error }
 ```
 
-Unconfirmed wraps the error of a mail that was sent in full, but whose answer did not arrive: the server may have it, and a retry may deliver a second copy.
+Unconfirmed wraps the error of a mail that was sent in full, but whose answer did not arrive in time: the server may have it, and a retry may deliver a second copy.
 
 #### func (*Unconfirmed) Error {#Unconfirmed.Error}
 

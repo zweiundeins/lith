@@ -677,8 +677,8 @@ func TestOneBadMail(t *testing.T) {
 	e.want("a look later", e.texts(), "good")
 }
 
-// TestUnconfirmed: a server that takes the mail and never answers gets two
-// copies, not one for each of the retries.
+// TestUnconfirmed: a server that takes the mail and never answers gets three
+// copies, hours apart, not one for each of the retries.
 func TestUnconfirmed(t *testing.T) {
 	e := setup(t, Options{})
 	tries := 0
@@ -694,6 +694,84 @@ func TestUnconfirmed(t *testing.T) {
 	}
 	if got := e.entry(id); tries != 1+maxUnconfirmed || got.State != Failed || got.Reason != "no answer" {
 		t.Errorf("%d tries, %+v", tries, got)
+	}
+}
+
+// TestCutUnconfirmed: a mail that the server may have when Run is cut off
+// counts as tried, so nothing is added to it under the same Message-ID.
+func TestCutUnconfirmed(t *testing.T) {
+	e := setup(t, Options{})
+	e.b.grace = 10 * time.Millisecond
+	id := e.queue(Mail{Key: "a"})
+	ctx, cancel := context.WithCancel(t.Context())
+	e.send = func(ctx context.Context, _ mail.Message) error {
+		cancel()
+		<-ctx.Done()
+		return &mail.Unconfirmed{Err: ctx.Err()}
+	}
+	if err := e.b.Run(ctx); err != nil {
+		t.Error(err)
+	}
+	if got := e.entry(id); got.State != Waiting || got.Attempts != 1 || !got.Due.Equal(start.Add(time.Hour)) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// TestUrgentNoes: urgent mails that the server says no to leave the others
+// their turn.
+func TestUrgentNoes(t *testing.T) {
+	e := setup(t, Options{})
+	e.send = func(_ context.Context, m mail.Message) error {
+		if m.Text == "bad" {
+			return &mail.Deferred{Err: errors.New("450 greylisted")}
+		}
+		return nil
+	}
+	for range 2 * pauseAnswered {
+		e.queue(Mail{Data: []byte("bad"), Urgent: true})
+	}
+	e.queue(Mail{Data: []byte("good")})
+	e.flush(0)
+	e.want("in the same look", e.texts(), "good")
+}
+
+// TestLabelBatches: a limit gives every mail it holds its reason.
+func TestLabelBatches(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerHour: 1}})
+	e.queue(Mail{})
+	e.flush(0)
+	e.do(func(tx *writer.Tx) error {
+		for range 2*batch + 1 {
+			if _, err := Queue(tx, Mail{To: "ada@example.com", Kind: "test", NotBefore: e.now}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	later := e.queue(Mail{NotBefore: start.Add(time.Hour)})
+	e.flush(0)
+	if s := e.b.Stats(); s.Held != 2*batch+1 || e.entry(later).Reason != "" {
+		t.Errorf("stats %+v, later %+v", s, e.entry(later))
+	}
+}
+
+// TestStopWhileRecording: a stop ends the tries to store an outcome soon.
+func TestStopWhileRecording(t *testing.T) {
+	e := setup(t, Options{})
+	e.b.grace = 50 * time.Millisecond
+	e.do(func(tx *writer.Tx) error {
+		if err := tables(tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`CREATE TRIGGER busy BEFORE UPDATE OF state ON lith_mail BEGIN SELECT raise(ABORT, 'busy'); END`)
+		return err
+	})
+	e.queue(Mail{})
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	begun := time.Now()
+	if err := e.b.Run(ctx); err != nil || time.Since(begun) > 5*time.Second {
+		t.Errorf("%v after %v", err, time.Since(begun))
 	}
 }
 

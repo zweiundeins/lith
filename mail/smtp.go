@@ -101,6 +101,11 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 		defer context.AfterFunc(ctx, func() { c.conn.SetDeadline(time.Unix(1, 0)) })()
 		err = c.send(to, msg)
 	}
+	if u, ok := errors.AsType[*Unconfirmed](err); ok && ctx.Err() == nil {
+		// The server hung up instead of answering, which RFC 5321 takes for
+		// a mail not accepted.
+		err = u.Err
+	}
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("mail: %w: %w", context.Cause(ctx), err)
 	}
@@ -217,12 +222,13 @@ var (
 	enhanced = regexp.MustCompile(`^5\.\d{1,3}\.\d{1,3}\b`)
 	// The codes of RFC 3463 and RFC 7505 that speak of this recipient, the
 	// mail's size or its content.
-	finalCode = regexp.MustCompile(`^5\.(1\.(1|2|3|6|10)|2\.[12]|3\.4|6\.\d{1,3})\b`)
+	finalCode = regexp.MustCompile(`^5\.(1\.(1|2|3|6|10)|2\.[123]|3\.4|6\.\d{1,3})\b`)
 	// What servers that send no such code say of a recipient or the size.
-	finalText = regexp.MustCompile(`(?i)no such|unrouteable|(unknown|invalid) (user|recipient|mailbox|address|account)|` +
-		`(user|recipient|mailbox|address|account)\b.*\b(unknown|not found|not exist|doesn't exist|unavailable|disabled|invalid)|` +
-		`too (large|big)|size.*exceed|exceed.*size`)
-	senderText = regexp.MustCompile(`(?i)relay|sender|quota`)
+	unknownText = regexp.MustCompile(`(?i)no such|unrouteable|(unknown|invalid) (user|recipient|mailbox)\b|` +
+		`\b(user|recipient|mailbox)\b.*\b(unknown|not found|not exist|doesn't exist|invalid)`)
+	sizeText = regexp.MustCompile(`(?i)too (large|big)|size.*exceed|exceed.*size`)
+	// An answer with one of these is about the sender, whatever else it says.
+	senderText = regexp.MustCompile(`(?i)relay|sender|quota|block|black ?list|\bip\b|\bhost\b|dns|auth|password|too many`)
 )
 
 // final reports whether no retry would deliver this mail. A closed relay, a
@@ -243,7 +249,8 @@ func final(what string, e *textproto.Error) bool {
 	if what == "recipient" && (e.Code == 501 || e.Code == 555) {
 		return true // malformed for this server
 	}
-	return e.Code >= 550 && e.Code <= 553 && finalText.MatchString(e.Msg)
+	return e.Code >= 550 && e.Code <= 553 &&
+		(sizeText.MatchString(e.Msg) || what == "recipient" && unknownText.MatchString(e.Msg))
 }
 
 // auth is AUTH PLAIN, or AUTH LOGIN at a server that offers only that. send

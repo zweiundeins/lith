@@ -25,7 +25,7 @@ The limits are per database. An app with a database per tenant and one mail serv
 
 #### At least once {#hdr-At_least_once}
 
-A mail can go out twice: after a crash between the server's answer and the commit that records it, the row is due again. Both copies carry the same Message-ID. An ordinary stop does not do it: Run waits for the answer of the mail under way, for up to five seconds. A server that takes a mail and does not answer within three minutes gets it once more, and then never again: that mail ends as Failed.
+A mail can go out twice: after a crash between the server's answer and the commit that records it, the row is due again. Both copies carry the same Message-ID. An ordinary stop does not do it: Run waits for the answer of the mail under way, for up to five seconds. A server that takes a mail and does not answer within three minutes gets it again after an hour, and once more two hours later: then the mail ends as Failed.
 
 Run one Outbox per database. While two processes overlap in a deploy both may run: each mail is claimed in a command before it is sent, so only one of them sends it.
 
@@ -60,7 +60,7 @@ Topic is touched by every command that changes a mail: a view over List names it
 func Forget(tx *writer.Tx, key, to string) error
 ```
 
-Forget deletes every mail of key and every mail to the address to, in any state: for a person whose account is deleted. An empty key or address matches nothing, and a name beside an address makes no difference.
+Forget deletes every mail of key and every mail to the address to, in any state: for a person whose account is deleted. An empty key or address matches nothing, and a name beside an address makes no difference. The deleted mails no longer count towards the Limits.
 
 ### func LastSent {#LastSent}
 
@@ -162,7 +162,8 @@ type Mail struct {
 	To   string // "ada@example.com" or "Ada <ada@example.com>"
 	Kind string // which mail it is, for Render
 	// Key is the app's own reference, such as "person:7", for Pending,
-	// LastSent and Forget. It may be empty.
+	// LastSent and Forget. It may be empty. Name the person, not a group or
+	// an account: Pending takes two mails of one key and kind for the same.
 	Key  string
 	Data []byte // JSON, or any other text
 	// Urgent mails go first and may use the last tenth of the limits: for

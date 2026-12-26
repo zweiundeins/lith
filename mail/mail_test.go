@@ -180,6 +180,7 @@ type server struct {
 	hangUp   bool   // closes after it accepted the content
 	silent   bool   // never greets
 	mute     bool   // takes the content and never answers it
+	cuts     bool   // takes the content and hangs up
 	auth     string // "PLAIN" if empty
 }
 
@@ -210,6 +211,9 @@ func (s server) serve(conn net.Conn) (lines []string) {
 				data = false
 				if s.mute {
 					continue
+				}
+				if s.cuts {
+					return lines
 				}
 				answer(".", "250 queued")
 				if s.hangUp {
@@ -403,6 +407,11 @@ func TestUnconfirmed(t *testing.T) {
 	if _, ok := errors.AsType[*Unconfirmed](err); !ok || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("%v", err)
 	}
+	port, _ = listen(t, server{cuts: true}, nil)
+	err = SMTP{Host: "127.0.0.1", Port: port, From: from}.Send(t.Context(), hello)
+	if _, ok := errors.AsType[*Unconfirmed](err); ok || err == nil || Permanent(err) {
+		t.Errorf("hung up: %v", err)
+	}
 }
 
 func TestLog(t *testing.T) {
@@ -469,7 +478,12 @@ func TestRefusals(t *testing.T) {
 		{"RCPT", "550 5.1.7 bad sender address", true, false},
 		{"RCPT", "550 User unknown", true, true},
 		{"RCPT", "550 Unrouteable address", true, true},
-		{"RCPT", "550 Requested action not taken: mailbox unavailable", true, true},
+		{"RCPT", "550 Requested action not taken: mailbox unavailable", true, false}, // RFC 5321: also for a policy
+		{"RCPT", "550 Too many invalid recipients", true, false},
+		{"RCPT", "550 Your IP address 192.0.2.1 is blocked: reverse DNS not found", true, false},
+		{"RCPT", "550 Your account has been disabled for sending", true, false},
+		{"RCPT", "550 Unknown user or password, log in first", true, false},
+		{".", "550 User unknown", true, false},
 		{"RCPT", "550 5.2.1 mailbox disabled", true, true},
 		{"RCPT", "501 malformed", true, true},
 		{"RCPT", "421 closing down", true, false},
@@ -478,6 +492,7 @@ func TestRefusals(t *testing.T) {
 		{"RCPT", "550 5.4.5 daily limit exceeded", true, false},
 		{"DATA", "554 no", true, false},
 		{".", "552 5.3.4 too large", true, true},
+		{".", "552 5.2.3 too large", true, true},
 		{".", "550 5.6.0 bad content", true, true},
 		{".", "554 5.7.1 blocked", true, false},
 		{".", "552 too large", true, true},
