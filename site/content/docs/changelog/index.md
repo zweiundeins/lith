@@ -8,7 +8,7 @@ order: 9
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
-## Unreleased
+## v0.6.1 (2026-12-26)
 
 Nothing to change in an app.
 
