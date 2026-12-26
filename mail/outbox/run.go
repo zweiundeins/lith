@@ -21,6 +21,9 @@ const (
 	// attempt ends within attempt, well before it.
 	lease   = 5 * time.Minute
 	attempt = 4 * time.Minute
+	// grace is how long a send under way may still take once Run is to stop.
+	// Cut off while the server answers, a delivered mail would go out again.
+	grace = 5 * time.Second
 	// pauseAfter sends in a row that failed without a refusal, the mail
 	// server is taken to be down and the rest waits for the next look.
 	pauseAfter = 3
@@ -36,11 +39,17 @@ type Options struct {
 	// mail that is no longer worth sending. Any other error is logged and
 	// tried again. Render must not call the network, and leaves the
 	// Message's ID to the Outbox.
+	//
+	// Render may wait for a command (Writer.Do), such as one that stores the
+	// hash of a new sign-in token, so that the token itself is in no row. q
+	// need not see what that command wrote, and every attempt calls Render
+	// again: each makes a token of its own.
 	Render func(ctx context.Context, q sqlite.Querier, m Mail) (mail.Message, error)
 	Limits Limits
-	// GiveUp is how long a mail that keeps failing is tried, from its
-	// NotBefore on (default 72h). The waits between attempts double from a
-	// minute up to two hours.
+	// GiveUp is how long a mail that keeps failing is tried (default 72h):
+	// the waits between its attempts, added up. They double from a minute up
+	// to two hours. Time that a limit holds the mail or the app does not run
+	// is not counted.
 	GiveUp time.Duration
 	// Keep is how long sent, skipped and failed mails stay in the table
 	// (default 30 days, at least 24h).
@@ -78,8 +87,11 @@ type Outbox struct {
 	o    Options
 	wake chan struct{}
 
+	grace time.Duration // the constant, shorter in tests
+
 	started   atomic.Bool
-	failures  int // sends in a row that failed without a refusal
+	pass      sync.Mutex // held by a flush: guards failures and lastSweep
+	failures  int        // sends in a row that failed without a refusal
 	mu        sync.Mutex
 	stats     Stats
 	lastSweep time.Time
@@ -118,7 +130,7 @@ func New(db *sqlite.DB, w *writer.Writer, o Options) (*Outbox, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Outbox{db: db, w: w, o: o, wake: make(chan struct{}, 1)}, nil
+	return &Outbox{db: db, w: w, o: o, grace: grace, wake: make(chan struct{}, 1)}, nil
 }
 
 // Wake has the Outbox look at the queue now. Queue does that itself: Wake is
@@ -145,9 +157,10 @@ func (b *Outbox) count(f func(*Stats)) {
 
 // Run sends due mails, one at a time, whenever a command queues one and once
 // a minute besides. It returns when ctx ends, with nil, or at once if it
-// cannot create the table. A send under way is cut off when ctx ends, and
-// its mail is due again. Cancel ctx and wait for Run before closing the
-// writer: the outcome of the last mail is still to be recorded.
+// cannot create the table. A send under way when ctx ends has five more
+// seconds; after them it is cut off, and its mail is due again. Cancel ctx
+// and wait for Run before closing the writer: the outcome of the last mail
+// is still to be recorded.
 func (b *Outbox) Run(ctx context.Context) error {
 	if !b.started.CompareAndSwap(false, true) {
 		return errors.New("outbox: Run called twice")
@@ -162,8 +175,7 @@ func (b *Outbox) Run(ctx context.Context) error {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
-		b.failures = 0
-		if err := b.flush(ctx); err != nil && ctx.Err() == nil {
+		if err := b.Flush(ctx); err != nil && ctx.Err() == nil {
 			b.o.Log.Error("outbox", "err", err)
 		}
 		select {
@@ -179,8 +191,14 @@ func (b *Outbox) Run(ctx context.Context) error {
 	}
 }
 
-// flush sends until nothing more can go now.
-func (b *Outbox) flush(ctx context.Context) error {
+// Flush sends the mails that are due and returns once nothing more can go
+// now, as Run does at each look. It is for tests and one-off commands, which
+// need no Run, and may be called beside it. A mail that fails is no error of
+// Flush: List has its state and reason.
+func (b *Outbox) Flush(ctx context.Context) error {
+	b.pass.Lock()
+	defer b.pass.Unlock()
+	b.failures = 0
 	if now := b.o.Now(); now.Sub(b.lastSweep) >= time.Hour {
 		if err := b.sweep(ctx, now); err != nil {
 			return err
@@ -312,19 +330,21 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 		return false, err
 	}
 
-	m, id, since, ok, err := b.claim(ctx, n.id, now)
+	m, id, ok, err := b.claim(ctx, n.id, now)
 	if err != nil || !ok {
 		return true, err
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, attempt)
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attempt)
 	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(b.grace, cancel) })()
 	msg, err := b.render(sendCtx, m)
 	sending := err == nil
 	if sending {
 		msg.ID = id
 		err = b.o.Sender.Send(sendCtx, msg)
 	}
-	if err := b.record(ctx, m, since, sending, err); err != nil {
+	cut := err != nil && ctx.Err() != nil && sendCtx.Err() != nil
+	if err := b.record(ctx, m, sending, cut, err); err != nil {
 		return false, err
 	}
 	if sending && b.o.Limits.Gap > 0 {
@@ -337,21 +357,20 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 }
 
 // claim takes the mail for one attempt, unless another Outbox did.
-func (b *Outbox) claim(ctx context.Context, id int64, now time.Time) (m Mail, message string, since time.Time, ok bool, err error) {
+func (b *Outbox) claim(ctx context.Context, id int64, now time.Time) (m Mail, message string, ok bool, err error) {
 	err = b.do(ctx, func(tx *writer.Tx) error {
 		var queued int64
 		var err error
 		m, ok, err = scanMail(tx.QueryRow(`UPDATE lith_mail SET attempts = attempts + 1, due = ?1, reason = ''
 			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message, queued`,
 			now.Add(lease).Unix(), id, now.Unix()), &message, &queued)
-		since = time.Unix(queued, 0)
-		m.NotBefore = since
+		m.NotBefore = time.Unix(queued, 0)
 		if ok {
 			tx.Touch(Topic)
 		}
 		return err
 	})
-	return m, message, since, ok, err
+	return m, message, ok, err
 }
 
 // render calls Render on a read transaction. A panic is its error: one bad
@@ -367,8 +386,9 @@ func (b *Outbox) render(ctx context.Context, m Mail) (mail.Message, error) {
 	})
 }
 
-// record stores how an attempt ended.
-func (b *Outbox) record(ctx context.Context, m Mail, since time.Time, sending bool, outcome error) error {
+// record stores how an attempt ended. cut is an attempt that Run broke off
+// to stop.
+func (b *Outbox) record(ctx context.Context, m Mail, sending, cut bool, outcome error) error {
 	now := b.o.Now()
 	end := func(state, reason string) (int64, error) {
 		return b.exec(ctx, `UPDATE lith_mail SET state = ?, reason = ?, ended = ?, data = iif(secret, '', data) WHERE id = ? AND state = 'waiting'`,
@@ -385,8 +405,8 @@ func (b *Outbox) record(ctx context.Context, m Mail, since time.Time, sending bo
 		_, err := end(Skipped, string(s))
 		return err
 	}
-	if ctx.Err() != nil {
-		// Run stops: the attempt does not count, and the mail is due.
+	if cut {
+		// The attempt does not count, and the mail is due.
 		_, err := b.exec(ctx, `UPDATE lith_mail SET attempts = attempts - 1, due = ? WHERE id = ? AND state = 'waiting'`, now.Unix(), m.ID)
 		return err
 	}
@@ -409,9 +429,8 @@ func (b *Outbox) record(ctx context.Context, m Mail, since time.Time, sending bo
 			return err
 		}
 		tx.Touch(Topic)
-		due := now.Add(backoff(attempts))
-		if retry = !permanent && due.Sub(since) <= b.o.GiveUp; retry {
-			_, err = tx.Exec(`UPDATE lith_mail SET due = ?, reason = ? WHERE id = ?`, due.Unix(), reason, m.ID)
+		if retry = !permanent && waited(attempts) <= b.o.GiveUp; retry {
+			_, err = tx.Exec(`UPDATE lith_mail SET due = ?, reason = ? WHERE id = ?`, now.Add(backoff(attempts)).Unix(), reason, m.ID)
 			return err
 		}
 		_, err = tx.Exec(`UPDATE lith_mail SET state = 'failed', reason = ?, ended = ?, data = iif(secret, '', data) WHERE id = ?`, reason, now.Unix(), m.ID)
@@ -434,6 +453,14 @@ func backoff(n int) time.Duration {
 		return 2 * time.Hour
 	}
 	return time.Minute << max(n-1, 0)
+}
+
+// waited is the sum of the waits after a mail's first n attempts.
+func waited(n int) (d time.Duration) {
+	for i := range n {
+		d += backoff(i + 1)
+	}
+	return d
 }
 
 // sweep deletes the finished mails older than Keep, a thousand a command.

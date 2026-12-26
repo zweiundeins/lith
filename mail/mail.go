@@ -66,9 +66,9 @@ type SenderFunc func(ctx context.Context, m Message) error
 func (f SenderFunc) Send(ctx context.Context, m Message) error { return f(ctx, m) }
 
 // Refused wraps the error of a mail that no retry would deliver: the server
-// refused its recipient or its content with a 5xx, or Send could not write
-// it. A refused login or sender address is no Refused, as the mail goes out
-// once the settings are right.
+// refused its recipient or its content for good, or Send could not write it.
+// A refused login, sender address or relaying is no Refused, nor is a used-up
+// quota: the mail goes out once that is settled.
 type Refused struct{ Err error }
 
 func (r *Refused) Error() string { return r.Err.Error() }

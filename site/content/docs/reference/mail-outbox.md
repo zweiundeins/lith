@@ -23,13 +23,13 @@ go box.Run(ctx) // cancel ctx and wait for Run before closing the writer
 
 #### At least once {#hdr-At_least_once}
 
-A mail can go out twice: after a crash between the server's answer and the commit that records it, the row is due again. Both copies carry the same Message-ID.
+A mail can go out twice: after a crash between the server's answer and the commit that records it, the row is due again. Both copies carry the same Message-ID. An ordinary stop does not do it: Run waits for the answer of the mail under way, for up to five seconds.
 
 Run one Outbox per database, so one per tenant where each has a database. While two processes overlap in a deploy both may run: each mail is claimed in a command before it is sent, so only one of them sends it.
 
 #### Secrets {#hdr-Secrets}
 
-A Secret mail's Data is wiped from its row once the mail is done, but the WAL and a replica keep it for as long as they keep old pages. What protects a sign-in link is that the link itself runs out.
+A Secret mail's Data is wiped from its row once the mail is done, but the WAL and a replica keep it for as long as they keep old pages. What protects a sign-in link is that the link itself runs out, or that it never is in Data: Options.Render can make the token as the mail goes out.
 
 ## Constants
 
@@ -58,7 +58,7 @@ Topic is touched by every command that changes a mail: a view over List names it
 func Forget(tx *writer.Tx, key, to string) error
 ```
 
-Forget deletes every mail of key and every mail to the address to, in any state: for a person whose account is deleted. An empty key or address matches nothing.
+Forget deletes every mail of key and every mail to the address to, in any state: for a person whose account is deleted. An empty key or address matches nothing, and a name beside an address makes no difference.
 
 ### func LastSent {#LastSent}
 
@@ -154,8 +154,8 @@ Limits hold mails back until they fit; they drop none. Zero is no limit. They co
 
 ```go
 type Mail struct {
-	ID   int64 // set by Queue
-	To   string
+	ID   int64  // set by Queue
+	To   string // "ada@example.com" or "Ada <ada@example.com>"
 	Kind string // which mail it is, for Render
 	// Key is the app's own reference, such as "person:7", for Pending,
 	// LastSent and Forget. It may be empty.
@@ -193,11 +193,17 @@ type Options struct {
 	// mail that is no longer worth sending. Any other error is logged and
 	// tried again. Render must not call the network, and leaves the
 	// Message's ID to the Outbox.
+	//
+	// Render may wait for a command (Writer.Do), such as one that stores the
+	// hash of a new sign-in token, so that the token itself is in no row. q
+	// need not see what that command wrote, and every attempt calls Render
+	// again: each makes a token of its own.
 	Render func(ctx context.Context, q sqlite.Querier, m Mail) (mail.Message, error)
 	Limits Limits
-	// GiveUp is how long a mail that keeps failing is tried, from its
-	// NotBefore on (default 72h). The waits between attempts double from a
-	// minute up to two hours.
+	// GiveUp is how long a mail that keeps failing is tried (default 72h):
+	// the waits between its attempts, added up. They double from a minute up
+	// to two hours. Time that a limit holds the mail or the app does not run
+	// is not counted.
 	GiveUp time.Duration
 	// Keep is how long sent, skipped and failed mails stay in the table
 	// (default 30 days, at least 24h).
@@ -303,13 +309,21 @@ func ExampleNew() {
 }
 ```
 
+#### func (*Outbox) Flush {#Outbox.Flush}
+
+```go
+func (b *Outbox) Flush(ctx context.Context) error
+```
+
+Flush sends the mails that are due and returns once nothing more can go now, as Run does at each look. It is for tests and one-off commands, which need no Run, and may be called beside it. A mail that fails is no error of Flush: List has its state and reason.
+
 #### func (*Outbox) Run {#Outbox.Run}
 
 ```go
 func (b *Outbox) Run(ctx context.Context) error
 ```
 
-Run sends due mails, one at a time, whenever a command queues one and once a minute besides. It returns when ctx ends, with nil, or at once if it cannot create the table. A send under way is cut off when ctx ends, and its mail is due again. Cancel ctx and wait for Run before closing the writer: the outcome of the last mail is still to be recorded.
+Run sends due mails, one at a time, whenever a command queues one and once a minute besides. It returns when ctx ends, with nil, or at once if it cannot create the table. A send under way when ctx ends has five more seconds; after them it is cut off, and its mail is due again. Cancel ctx and wait for Run before closing the writer: the outcome of the last mail is still to be recorded.
 
 #### func (*Outbox) Stats {#Outbox.Stats}
 

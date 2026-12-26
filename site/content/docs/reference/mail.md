@@ -102,7 +102,7 @@ Message is one mail, ready to send. Send refuses a line break in any field that 
 type Refused struct{ Err error }
 ```
 
-Refused wraps the error of a mail that no retry would deliver: the server refused its recipient or its content with a 5xx, or Send could not write it. A refused login or sender address is no Refused, as the mail goes out once the settings are right.
+Refused wraps the error of a mail that no retry would deliver: the server refused its recipient or its content for good, or Send could not write it. A refused login, sender address or relaying is no Refused, nor is a used-up quota: the mail goes out once that is settled.
 
 #### func (*Refused) Error {#Refused.Error}
 

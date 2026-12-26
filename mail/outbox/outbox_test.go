@@ -115,8 +115,7 @@ func (e *env) queue(m Mail) (id int64) {
 func (e *env) flush(d time.Duration) {
 	e.t.Helper()
 	e.now = e.now.Add(d)
-	e.b.failures = 0
-	if err := e.b.flush(e.t.Context()); err != nil {
+	if err := e.b.Flush(e.t.Context()); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -255,7 +254,7 @@ func TestGiveUp(t *testing.T) {
 	id := e.queue(Mail{Data: []byte("b")})
 	e.send = func(context.Context, mail.Message) error { return errors.New("no route") }
 	for e.entry(id).State == Waiting && e.now.Before(start.Add(100*time.Hour)) {
-		e.flush(time.Hour)
+		e.flush(max(0, e.entry(id).Due.Sub(e.now)))
 	}
 	if got := e.entry(id); got.State != Failed || got.Ended.Sub(start) < 69*time.Hour || got.Ended.Sub(start) > 73*time.Hour {
 		t.Errorf("given up after %v: %+v", got.Ended.Sub(start), got)
@@ -372,10 +371,10 @@ func TestLimitPerRecipient(t *testing.T) {
 func TestTwoOutboxes(t *testing.T) {
 	e := setup(t, Options{})
 	id := e.queue(Mail{Data: []byte("a"), Expires: start.Add(time.Minute)})
-	if _, _, _, ok, err := e.b.claim(t.Context(), id, e.now); !ok || err != nil {
+	if _, _, ok, err := e.b.claim(t.Context(), id, e.now); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if _, _, _, ok, err := e.outbox(Options{}).claim(t.Context(), id, e.now); ok || err != nil {
+	if _, _, ok, err := e.outbox(Options{}).claim(t.Context(), id, e.now); ok || err != nil {
 		t.Errorf("claimed twice: %v", err)
 	}
 	e.flush(2 * time.Minute)
@@ -449,6 +448,7 @@ func TestSweep(t *testing.T) {
 // with the send under way cut off and its mail due again.
 func TestRun(t *testing.T) {
 	e := setup(t, Options{})
+	e.b.grace = 50 * time.Millisecond
 	sending := make(chan string)
 	e.send = func(ctx context.Context, m mail.Message) error {
 		sending <- m.Text
@@ -533,5 +533,119 @@ func TestPlans(t *testing.T) {
 			}
 		}
 		rows.Close()
+	}
+}
+
+// TestStopWaitsForAnswer: a mail that the server takes while Run stops is
+// recorded as sent, and a refusal as one.
+func TestStopWaitsForAnswer(t *testing.T) {
+	for _, c := range []struct {
+		answer error
+		state  string
+	}{{nil, Sent}, {&mail.Refused{Err: errors.New("550 no")}, Failed}} {
+		e := setup(t, Options{})
+		id := e.queue(Mail{})
+		ctx, cancel := context.WithCancel(t.Context())
+		e.send = func(ctx context.Context, _ mail.Message) error {
+			cancel()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+				return c.answer
+			}
+		}
+		if err := e.b.Run(ctx); err != nil {
+			t.Error(err)
+		}
+		e.want("state", e.entry(id).State, c.state)
+	}
+}
+
+// TestGiveUpCountsAttempts: the days a limit held a mail are no attempts.
+func TestGiveUpCountsAttempts(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerDay: 1}})
+	for range 4 {
+		e.queue(Mail{})
+	}
+	last := e.queue(Mail{Data: []byte("last")})
+	for range 4 {
+		e.flush(25 * time.Hour)
+	}
+	e.texts()
+	e.send = func(context.Context, mail.Message) error { return errors.New("no route") }
+	e.flush(25 * time.Hour)
+	if got := e.entry(last); got.State != Waiting || got.Attempts != 1 {
+		t.Errorf("after one failure: %+v", got)
+	}
+	e.send = nil
+	e.flush(time.Minute)
+	e.want("tried again", e.texts(), "last")
+}
+
+func TestAddressWithName(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerRecipientHour: 1}})
+	const named = "Ada <ada@example.com>"
+	e.queue(Mail{To: named})
+	e.queue(Mail{})
+	odd := e.queue(Mail{To: "no address"})
+	e.flush(0)
+	if len(e.sent) != 2 || e.sent[0].To != named {
+		t.Errorf("sent %+v", e.sent)
+	}
+	if list, err := List(t.Context(), e.db.R, Filter{To: named}); err != nil || len(list) != 2 || list[1].To != named {
+		t.Errorf("list %+v %v", list, err)
+	}
+	e.do(func(tx *writer.Tx) error { return Forget(tx, "", "ada@example.com") })
+	if list, _ := List(t.Context(), e.db.R, Filter{}); len(list) != 1 || list[0].ID != odd {
+		t.Errorf("left %+v", list)
+	}
+}
+
+// TestRenderMakesToken: Render may wait for a command while it holds its
+// read transaction.
+func TestRenderMakesToken(t *testing.T) {
+	e := setup(t, Options{})
+	e.do(func(tx *writer.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE tokens (hash TEXT)`)
+		return err
+	})
+	e.render = func(ctx context.Context, q sqlite.Querier, m Mail) (mail.Message, error) {
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM tokens`).Scan(&n); err != nil {
+			return mail.Message{}, err
+		}
+		err := e.w.Do(ctx, writer.Func(func(tx *writer.Tx) error {
+			_, err := tx.Exec(`INSERT INTO tokens VALUES ('hash')`)
+			return err
+		}))
+		return mail.Message{To: m.To, Text: "token"}, err
+	}
+	e.queue(Mail{})
+	e.queue(Mail{})
+	e.flush(0)
+	e.want("sent", e.texts(), "token token")
+	var n int
+	if err := e.db.R.QueryRow(`SELECT count(*) FROM tokens`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("%d tokens, %v", n, err)
+	}
+}
+
+// TestFlushBesideRun: both send, each mail once.
+func TestFlushBesideRun(t *testing.T) {
+	e := setup(t, Options{})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- e.b.Run(ctx) }()
+	for range 20 {
+		e.queue(Mail{Data: []byte("m")})
+		if err := e.b.Flush(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	e.want("sent", e.texts(), strings.TrimSpace(strings.Repeat("m ", 20)))
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }

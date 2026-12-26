@@ -241,11 +241,12 @@ if err != nil {
 return box.Run(ctx)
 ```
 
-- **Failures.** A mail that fails is tried again after a minute, then after twice that, up to every two hours, for three days (`Options.GiveUp`). A recipient or a content that the server refuses with a 5xx is given up at once. A refused login is not, as the mail goes out once the password is right.
+- **Failures.** A mail that fails is tried again after a minute, then after twice that, up to every two hours, for three days (`Options.GiveUp`). A recipient or a content that the server refuses for good is given up at once. A refused login, a closed relay or a used-up quota is not, as the mail goes out once that is settled.
 - **Limits.** `Limits` hold mails back per hour, day and recipient, counted from the table, so a restart changes nothing. The last tenth is for `Urgent` mails: a sign-in link does not wait behind a newsletter. Give a mail that goes stale an `Expires`.
-- **Twice, never zero times.** After a crash between the server's answer and the commit that records it, the mail goes out again, under the same Message-ID.
-- **Secrets.** `Secret` wipes a sign-in link's data from its row once the mail is done. The WAL and a backup's replica keep it as long as they keep old pages, so the link itself has to run out. `mail.Log`, which prints mails instead of sending them, is for development.
+- **Twice, never zero times.** After a crash between the server's answer and the commit that records it, the mail goes out again, under the same Message-ID. A stop is no crash: `Run` gives the mail under way five more seconds.
+- **Secrets.** `Secret` wipes a sign-in link's data from its row once the mail is done. The WAL and a backup's replica keep it as long as they keep old pages, so the link itself has to run out. Or keep it out of the row: `Render` may wait for a command that stores the hash of a new token, and put the token in the mail. `mail.Log`, which prints mails instead of sending them, is for development.
 - **An operator's page.** `outbox.List` shows each mail's state and why it waits or failed. A view over it names `outbox.Topic`.
+- **Tests.** `box.Flush(ctx)` sends what is due and returns, without `Run`: give the Outbox a `mail.SenderFunc` that keeps the mails, and look at them.
 
 Run one Outbox per database, start it from `main`, and wait for `Run` before the writer closes.
 

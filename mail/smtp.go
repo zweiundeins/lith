@@ -11,7 +11,9 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"os"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -135,14 +137,39 @@ func (s SMTP) session(conn net.Conn, conf *tls.Config, to string, msg []byte) er
 	return nil
 }
 
-// refusal makes a server's 5xx about this mail a Refused, except 530,
-// which asks for a login.
+// refusal makes a server's 5xx a Refused if it is about this mail. A closed
+// relay, a used-up quota or a block of the sender also answers with a 5xx,
+// to every mail there is, and those go out once it is settled.
 func refusal(what string, err error) error {
 	wrapped := fmt.Errorf("mail: %s: %w", what, err)
-	if tp, ok := errors.AsType[*textproto.Error](err); ok && tp.Code >= 500 && tp.Code != 530 {
+	if tp, ok := errors.AsType[*textproto.Error](err); ok && aboutMail(tp) {
 		return &Refused{wrapped}
 	}
 	return wrapped
+}
+
+var enhanced = regexp.MustCompile(`^5\.(\d{1,3})\.(\d{1,3})\b`)
+
+// aboutMail goes by the enhanced code of RFC 3463 if the server sends one:
+// the recipient's address (5.1, but for .7 and .8, the sender's) or mailbox
+// (5.2), the size (5.3.4) or the content (5.6). Without one, 550 to 553 say
+// the same, unless the text speaks of relaying.
+func aboutMail(e *textproto.Error) bool {
+	if e.Code < 500 {
+		return false
+	}
+	if m := enhanced.FindStringSubmatch(e.Msg); m != nil {
+		switch m[1] {
+		case "1":
+			return m[2] != "7" && m[2] != "8"
+		case "2", "6":
+			return true
+		case "3":
+			return m[2] == "4"
+		}
+		return false
+	}
+	return e.Code >= 550 && e.Code <= 553 && !strings.Contains(strings.ToLower(e.Msg), "relay")
 }
 
 // plainAuth is AUTH PLAIN. session has checked that the connection may

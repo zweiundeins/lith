@@ -1277,7 +1277,9 @@ func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message,
   anything in it that must happen once.
 - `Urgent` for a person who waits (the sign-in), `Secret` for a row with a
   link that signs in, `Expires` for both. `Secret` wipes the row, not the WAL
-  or the replica, so the link itself must run out.
+  or the replica, so the link itself must run out. To keep a token out of the
+  row, let `Render` make it and store its hash with `w.Do`.
+- In tests, `box.Flush(ctx)` sends what is due and returns, without `Run`.
 - `outbox.Forget(tx, key, email)` belongs in the command that deletes an
   account.
 - `mail.Log` prints the mails, sign-in links included: development only.

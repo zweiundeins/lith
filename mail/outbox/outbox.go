@@ -17,7 +17,8 @@
 //
 // A mail can go out twice: after a crash between the server's answer and
 // the commit that records it, the row is due again. Both copies carry the
-// same Message-ID.
+// same Message-ID. An ordinary stop does not do it: Run waits for the answer
+// of the mail under way, for up to five seconds.
 //
 // Run one Outbox per database, so one per tenant where each has a database.
 // While two processes overlap in a deploy both may run: each mail is
@@ -27,7 +28,8 @@
 //
 // A Secret mail's Data is wiped from its row once the mail is done, but the
 // WAL and a replica keep it for as long as they keep old pages. What
-// protects a sign-in link is that the link itself runs out.
+// protects a sign-in link is that the link itself runs out, or that it never
+// is in Data: Options.Render can make the token as the mail goes out.
 package outbox
 
 import (
@@ -36,6 +38,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	netmail "net/mail"
 	"strings"
 	"time"
 
@@ -56,12 +59,14 @@ const (
 	Failed  = "failed"  // refused, or given up after Options.GiveUp
 )
 
-// The table, created in the first command that needs it, as writer.Once
-// creates lith_ops. Times are unix seconds; 0 is none.
+// The table: address is Mail.To as given, recipient its bare address, for the
+// limit, Forget and List. It is created in the first command that needs it,
+// as writer.Once creates lith_ops. Times are unix seconds; 0 is none.
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS lith_mail (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
 	message   TEXT NOT NULL,
+	address   TEXT NOT NULL,
 	recipient TEXT NOT NULL COLLATE NOCASE,
 	kind      TEXT NOT NULL,
 	key       TEXT NOT NULL,
@@ -116,8 +121,8 @@ type queued struct{}
 // Mail is a mail in the queue: what Render needs to write it, not the
 // finished mail.
 type Mail struct {
-	ID   int64 // set by Queue
-	To   string
+	ID   int64  // set by Queue
+	To   string // "ada@example.com" or "Ada <ada@example.com>"
 	Kind string // which mail it is, for Render
 	// Key is the app's own reference, such as "person:7", for Pending,
 	// LastSent and Forget. It may be empty.
@@ -146,15 +151,24 @@ func Queue(tx *writer.Tx, m Mail) (int64, error) {
 	if since.IsZero() {
 		since = time.Now()
 	}
-	res, err := tx.Exec(`INSERT INTO lith_mail (message, recipient, kind, key, data, urgent, secret, state, queued, due, expires)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
-		rand.Text(), m.To, m.Kind, m.Key, string(m.Data), m.Urgent, m.Secret, since.Unix(), since.Unix(), unix(m.Expires))
+	res, err := tx.Exec(`INSERT INTO lith_mail (message, address, recipient, kind, key, data, urgent, secret, state, queued, due, expires)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+		rand.Text(), m.To, bare(m.To), m.Kind, m.Key, string(m.Data), m.Urgent, m.Secret, since.Unix(), since.Unix(), unix(m.Expires))
 	if err != nil {
 		return 0, err
 	}
 	tx.Touch(Topic)
 	tx.Publish(queued{})
 	return res.LastInsertId()
+}
+
+// bare returns the address of to without a name. One that does not parse
+// stays as it is: the send refuses it, and List shows why.
+func bare(to string) string {
+	if a, err := netmail.ParseAddress(to); err == nil {
+		return a.Address
+	}
+	return to
 }
 
 func unix(t time.Time) int64 {
@@ -171,7 +185,7 @@ func fromUnix(s int64) time.Time {
 	return time.Unix(s, 0)
 }
 
-const mailColumns = `id, recipient, kind, key, data, urgent, secret, due, expires`
+const mailColumns = `id, address, kind, key, data, urgent, secret, due, expires`
 
 func scanMail(row *sql.Row, more ...any) (m Mail, ok bool, err error) {
 	var due, expires int64
@@ -224,12 +238,12 @@ func LastSent(ctx context.Context, q sqlite.Querier, key, kind string) (time.Tim
 
 // Forget deletes every mail of key and every mail to the address to, in any
 // state: for a person whose account is deleted. An empty key or address
-// matches nothing.
+// matches nothing, and a name beside an address makes no difference.
 func Forget(tx *writer.Tx, key, to string) error {
 	if err := tables(tx); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM lith_mail WHERE (?1 != '' AND key = ?1) OR (?2 != '' AND recipient = ?2)`, key, to)
+	_, err := tx.Exec(`DELETE FROM lith_mail WHERE (?1 != '' AND key = ?1) OR (?2 != '' AND recipient = ?2)`, key, bare(to))
 	tx.Touch(Topic)
 	return err
 }
@@ -262,9 +276,9 @@ func List(ctx context.Context, q sqlite.Querier, f Filter) ([]Entry, error) {
 	if f.Limit <= 0 {
 		f.Limit = 100
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id, recipient, kind, key, state, reason, attempts, queued, due, ended FROM lith_mail
+	rows, err := q.QueryContext(ctx, `SELECT id, address, kind, key, state, reason, attempts, queued, due, ended FROM lith_mail
 		WHERE (?1 = '' OR state = ?1) AND (?2 = '' OR recipient = ?2) AND (?3 = 0 OR id < ?3) ORDER BY id DESC LIMIT ?4`,
-		f.State, f.To, f.Before, f.Limit)
+		f.State, bare(f.To), f.Before, f.Limit)
 	if noTable(err) {
 		return nil, nil
 	}
