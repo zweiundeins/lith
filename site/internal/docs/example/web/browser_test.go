@@ -46,6 +46,20 @@ func scriptErrors(p *browser.Page) []string {
 	return out
 }
 
+// TestTypedEarly: a title typed before Datastar runs, as on a slow link,
+// stays, counts as typed, and goes out with the form.
+func TestTypedEarly(t *testing.T) {
+	s := startWith(t, nil)
+	p := browser.Start(t).NewPage(t, 1000, 800)
+	p.AddInitScript(t, `new MutationObserver(() => document.querySelectorAll('input[data-bind], textarea[data-bind]').forEach(e => { if (!e.dataset.early) { e.dataset.early = 1; e.value = 'early' } })).observe(document, {childList: true, subtree: true})`)
+	p.Navigate(t, s.base+"/boards/1")
+	p.Wait(t, `document.querySelector('#presence').textContent === '1 tab on this board'`, 10*time.Second)
+	p.Eval(t, `document.body.insertAdjacentHTML('beforeend', '<span id="dirty" data-text="$_dirty"></span>')`, nil)
+	p.Wait(t, `document.getElementById('dirty').textContent === 'true' && document.querySelector('form input').value === 'early'`, 5*time.Second)
+	p.Eval(t, `document.querySelector('form button[type=submit]').click()`, nil)
+	p.Wait(t, `document.querySelector('form input').value === '' && document.getElementById('content').textContent.includes('early')`, 5*time.Second)
+}
+
 // add types a title into the add form and submits it.
 func add(t *testing.T, p *browser.Page, title string) {
 	t.Helper()

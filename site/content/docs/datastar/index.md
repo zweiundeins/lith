@@ -100,6 +100,14 @@ lith ships two builds of Datastar 1.0.5 in `github.com/zweiundeins/lith/datastar
 
 **Fix.** Declare the signal with `data-signals` first, on the element or above it.
 
+### A declared signal overwrites what was typed early
+
+**Symptom.** On a slow link, someone fills in a form before the script has loaded, and the text disappears as Datastar starts.
+
+**Cause.** The page declares the field's signal, `data-signals="{_name: ''}"`, and `data-bind="_name"` writes that value into the field. A browser that restores a form after a reload loses its text the same way.
+
+**Fix.** Leave the signal out of `data-signals`: `data-bind` then makes it from what the field holds. Start a flag that tells whether someone typed from the fields too, with `e.value !== e.defaultValue` for each. A custom element still needs its signal declared (see above).
+
 ## Morphs
 
 ### A morph resets what someone is typing

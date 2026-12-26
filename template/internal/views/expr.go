@@ -19,9 +19,16 @@ import (
 // that rendered the page, and $_dirty whether the person has typed since
 // the last signature: the stream reports them for a refresh after a
 // deploy (web.refresh), which patches $_build once the page is current.
+// The fields' own signals ($_name, $_message) are not among them: data-bind
+// makes each from its field, with what was typed before Datastar ran, and a
+// value given here would overwrite that.
 func signals(p Page) string {
-	return fmt.Sprintf(`{_tab: %q, _build: %q, _assets: %q, _dirty: false, _slow: %s, _name: '', _message: '', _ops: {sign: {op: '', ack: '', refused: false, said: '', why: '', field: '', inflight: 0, recheck: false}}, _notice: '', _synced: false, _problem: ''}`, p.Tab, p.Build, p.Assets, slowLink)
+	return fmt.Sprintf(`{_tab: %q, _build: %q, _assets: %q, _dirty: %s, _slow: %s, _ops: {sign: {op: '', ack: '', refused: false, said: '', why: '', field: '', inflight: 0, recheck: false}}, _notice: '', _synced: false, _problem: ''}`, p.Tab, p.Build, p.Assets, typedEarly, slowLink)
 }
+
+// typedEarly is true when a field already holds something else than the
+// server rendered: typed before Datastar ran, or restored by the browser.
+const typedEarly = `[...document.querySelectorAll('input[data-bind], textarea[data-bind]')].some(e => e.value !== e.defaultValue)`
 
 // OpsID is the element that keeps the page's ops: hidden, outside every
 // region a frame morphs, so it outlives the form, the menu or the dialog

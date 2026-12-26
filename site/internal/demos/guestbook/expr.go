@@ -10,7 +10,7 @@ import (
 // $_guestbook, local to the browser: an action sends only its payload.
 
 // signals are the demo's own, declared on its stage.
-const signals = `{_guestbook: {name: '', message: '', op: '', ack: '', accepted: false, synced: false, inflight: 0, recheck: false, problem: ''}}`
+const signals = `{_guestbook: {op: '', ack: '', accepted: false, synced: false, inflight: 0, recheck: false, problem: ''}}`
 
 // op is the form's pending op: it ends on its ack (settle), a request that
 // never got through (fetched), or a stream that connects again without its

@@ -38,6 +38,10 @@ look there before changing the behaviour.
   events); an app that chains on it catches the rejection. [tickit]
 - `data-bind` on a custom element only writes to a signal that exists: declare
   it with `data-signals` first. [starbase]
+- Leave the signal of an input or textarea out of `data-signals`: `data-bind`
+  makes it from the field. A value declared there (`_name: ''`) overwrites what
+  someone typed before Datastar ran, on a slow link. A page that tracks typing
+  starts that flag from the fields (`e.value !== e.defaultValue`).
 - Copy that ends up inside an expression is a single-quoted JS string: a
   straight apostrophe in the copy closes it and throws.
 

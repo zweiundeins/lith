@@ -2,6 +2,16 @@
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
+## Unreleased
+
+To change in an app made from the template:
+
+- Take the signals of your inputs and textareas (`_name: '', _message: ''`) out of the page's `data-signals`: `data-bind` makes them from the fields. Declared there, they overwrite what someone typed before Datastar ran, which happens on a slow link. Where the page keeps `_dirty`, start it from the fields, as the template's `typedEarly` does.
+
+And:
+
+- The template, the guides' example and the site's guestbook keep what was typed early.
+
 ## v0.6.1 (2026-12-26)
 
 Nothing to change in an app.

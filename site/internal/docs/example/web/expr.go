@@ -30,9 +30,15 @@ const OpsID = "ops"
 // whether the stream's tab view has spoken since it connected; the
 // heartbeat's watch; and, for a refresh after a deploy, the build that
 // rendered the page and whether the person typed since the last card.
+// $_title is not among them: data-bind makes it from the field, with what
+// was typed before Datastar ran, which a value given here would overwrite.
 func signals(tab, build string, p board.Prefs) string {
-	return fmt.Sprintf(`{_tab: %q, _title: '', _ops: {add: {op: '', ack: '', refused: false, inflight: 0, recheck: false}}, _synced: false, _problem: '', _compact: %t, _ping: 0, _beat: 0, _build: %q, _dirty: false}`, tab, p.Compact, build)
+	return fmt.Sprintf(`{_tab: %q, _ops: {add: {op: '', ack: '', refused: false, inflight: 0, recheck: false}}, _synced: false, _problem: '', _compact: %t, _ping: 0, _beat: 0, _build: %q, _dirty: %s}`, tab, p.Compact, build, typedEarly)
 }
+
+// typedEarly is true when a field already holds something else than the
+// server rendered: typed before Datastar ran, or restored by the browser.
+const typedEarly = `[...document.querySelectorAll('input[data-bind], textarea[data-bind]')].some(e => e.value !== e.defaultValue)`
 
 // openStream opens the tab's stream, and marks the page out of sync until
 // the tab view's first frame. retry 'error' retries network errors and

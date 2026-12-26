@@ -9,6 +9,19 @@ import (
 	"github.com/zweiundeins/lith/site/internal/browser"
 )
 
+// TestTypedEarly: what was typed into the guestbook before Datastar ran, as
+// on a slow link, stays and is signed.
+func TestTypedEarly(t *testing.T) {
+	_, base := apptest.Start(t)
+	p := browser.Start(t).NewPage(t, 1280, 900)
+	p.AddInitScript(t, `new MutationObserver(() => document.querySelectorAll('input[data-bind], textarea[data-bind]').forEach(e => { if (!e.dataset.early) { e.dataset.early = 1; e.value = 'early' } })).observe(document, {childList: true, subtree: true})`)
+	p.Navigate(t, base+"/demos/guestbook")
+	p.Wait(t, `document.querySelector('.live-badge.is-live')`, 10*time.Second)
+	p.Wait(t, `[...document.querySelectorAll('.gb__form [data-bind]')].every(e => e.value === 'early')`, 5*time.Second)
+	p.Eval(t, `document.querySelector('.gb__form button[type=submit]').click()`, nil)
+	p.Wait(t, `document.querySelector('.gb__message')?.textContent === 'early' && document.querySelector('[data-bind="_guestbook.message"]').value === ''`, 10*time.Second)
+}
+
 // TestRefreshAfterDeploy reconnects the guestbook's page as a page that a
 // former build rendered does after a deploy. The parts around the demo are
 // rendered afresh, while the demo keeps what was typed into it and the

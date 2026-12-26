@@ -41,11 +41,11 @@ templ Content(b board.Board, lanes [][]byte) {
 }
 ```
 
-The expressions live in Go, in `expr.go`, beside the templates that use them. Every signal starts with `_`: such signals stay in the browser, and an action sends only the payload it names. The tab's id, `$_tab`, is new for every document, so two tabs of one browser are two tabs to the server; the server never stores it until the tab acts.
+The expressions live in Go, in `expr.go`, beside the templates that use them. Every signal starts with `_`: such signals stay in the browser, and an action sends only the payload it names. The tab's id, `$_tab`, is new for every document, so two tabs of one browser are two tabs to the server; the server never stores it until the tab acts. The add form's own signal, `$_title`, is not in the list: `data-bind` makes it from the field, with whatever was typed before Datastar ran.
 
 ```go source=site/internal/docs/example/web/expr.go
 func signals(tab, build string, p board.Prefs) string {
-	return fmt.Sprintf(`{_tab: %q, _title: '', _ops: {add: {op: '', ack: '', refused: false, inflight: 0, recheck: false}}, _synced: false, _problem: '', _compact: %t, _ping: 0, _beat: 0, _build: %q, _dirty: false}`, tab, p.Compact, build)
+	return fmt.Sprintf(`{_tab: %q, _ops: {add: {op: '', ack: '', refused: false, inflight: 0, recheck: false}}, _synced: false, _problem: '', _compact: %t, _ping: 0, _beat: 0, _build: %q, _dirty: %s}`, tab, p.Compact, build, typedEarly)
 }
 ```
 
