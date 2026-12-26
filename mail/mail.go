@@ -16,7 +16,7 @@ import (
 // Message is one mail, ready to send. Send refuses a line break in any
 // field that becomes a header.
 type Message struct {
-	// ID is the local part of the Message-ID, random if empty. A mail sent
+	// ID is the local part of the Message-ID, ASCII, random if empty. A mail sent
 	// again under the same ID can be recognised as a repeat.
 	ID      string
 	To      string
@@ -52,8 +52,9 @@ type File struct {
 	Data []byte
 }
 
-// A Sender delivers a message. It returns a Refused for a mail that no
-// retry would deliver.
+// A Sender delivers a message. How it fails tells a queue what to do next:
+// Refused gives the mail up, Deferred and Unconfirmed concern this mail
+// alone, and any other error means that the server cannot be used now.
 type Sender interface {
 	Send(ctx context.Context, m Message) error
 }
@@ -74,6 +75,23 @@ type Refused struct{ Err error }
 func (r *Refused) Error() string { return r.Err.Error() }
 
 func (r *Refused) Unwrap() error { return r.Err }
+
+// Deferred wraps the server's answer to a mail that it does not take now. The
+// server works, so other mails may go through.
+type Deferred struct{ Err error }
+
+func (d *Deferred) Error() string { return d.Err.Error() }
+
+func (d *Deferred) Unwrap() error { return d.Err }
+
+// Unconfirmed wraps the error of a mail that was sent in full, but whose
+// answer did not arrive: the server may have it, and a retry may deliver a
+// second copy.
+type Unconfirmed struct{ Err error }
+
+func (u *Unconfirmed) Error() string { return u.Err.Error() }
+
+func (u *Unconfirmed) Unwrap() error { return u.Err }
 
 // Permanent reports whether err is or wraps a Refused.
 func Permanent(err error) bool {

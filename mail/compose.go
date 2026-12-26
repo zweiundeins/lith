@@ -24,6 +24,9 @@ func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt strin
 	if err != nil {
 		return nil, "", fmt.Errorf("mail: recipient: %w", err)
 	}
+	if !addrSpec(to.Address) {
+		return nil, "", fmt.Errorf("mail: recipient: %q has a character that SMTP would need quoted", to.Address)
+	}
 	id := m.ID
 	if id == "" {
 		id = rand.Text()
@@ -44,8 +47,8 @@ func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt strin
 		headers = append(headers, [2]string{"Reply-To", r.String()})
 	}
 	if m.Unsubscribe != "" {
-		if u, err := url.Parse(m.Unsubscribe); err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(m.Unsubscribe, "<> ,") {
-			return nil, "", errors.New("mail: Unsubscribe is no https URL")
+		if u, err := url.Parse(m.Unsubscribe); err != nil || u.Scheme != "https" || u.Host == "" || !visible(m.Unsubscribe) || strings.ContainsAny(m.Unsubscribe, "<>,") {
+			return nil, "", errors.New("mail: Unsubscribe is no https URL in ASCII")
 		}
 		headers = append(headers, [2]string{"List-Unsubscribe", "<" + m.Unsubscribe + ">"})
 		if m.UnsubscribePost {
@@ -54,11 +57,11 @@ func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt strin
 	}
 	headers = append(headers, [2]string{"MIME-Version", "1.0"})
 
-	if strings.ContainsAny(id, "\r\n<>@ ") || strings.ContainsAny(m.Subject+m.To+m.ReplyTo, "\r\n") {
+	if !visible(id) || strings.ContainsAny(id, "<>@") || strings.ContainsAny(m.Subject+m.To+m.ReplyTo, "\r\n") {
 		return nil, "", errors.New("mail: a character that a header cannot hold")
 	}
 	for _, i := range m.Inlines {
-		if _, _, err := mime.ParseMediaType(i.Type); err != nil || strings.ContainsAny(i.CID+i.Type, "\r\n<> ") || i.CID == "" || len(i.Data) == 0 {
+		if _, _, err := mime.ParseMediaType(i.Type); err != nil || !visible(i.CID) || !visible(i.Type) || strings.ContainsAny(i.CID, "<>") || len(i.Data) == 0 {
 			return nil, "", fmt.Errorf("mail: inline image %q has a bad CID or type, or no data", i.CID)
 		}
 	}
@@ -74,7 +77,7 @@ func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt strin
 	}
 	if len(m.Files) == 0 {
 		writeContent(&b, m)
-		return b.Bytes(), to.Address, nil
+		return checked(b.Bytes(), to.Address)
 	}
 	mixed := open(&b, "mixed", "")
 	b.WriteString("--" + mixed + "\r\n")
@@ -84,7 +87,34 @@ func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt strin
 		writeData(&b, f.Type, mime.FormatMediaType("attachment", map[string]string{"filename": f.Name}), "", f.Data)
 	}
 	b.WriteString("--" + mixed + "--\r\n")
-	return b.Bytes(), to.Address, nil
+	return checked(b.Bytes(), to.Address)
+}
+
+// checked refuses a line longer than SMTP takes. Bodies are encoded, so only
+// a subject or a name can make one.
+func checked(msg []byte, rcpt string) ([]byte, string, error) {
+	for l := range bytes.SplitSeq(msg, []byte("\r\n")) {
+		if len(l) > 998 {
+			return nil, "", fmt.Errorf("mail: a header line of %d bytes, more than 998: %.40q", len(l), l)
+		}
+	}
+	return msg, rcpt, nil
+}
+
+// addrSpec reports whether a may stand between the angle brackets of MAIL
+// and RCPT as it is. An address that needs quoting may not: ParseAddress has
+// taken its quotes off.
+func addrSpec(a string) bool {
+	at := strings.LastIndexByte(a, '@')
+	return at > 0 && at < len(a)-1 && !strings.ContainsFunc(a, func(r rune) bool {
+		return r <= ' ' || r == 0x7f || strings.ContainsRune("<>\"\\,;:()", r)
+	})
+}
+
+// visible reports whether s is not empty and all printable ASCII without
+// spaces.
+func visible(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r >= 0x7f })
 }
 
 // encodeWords encodes a subject that is not ASCII, one encoded word a line.

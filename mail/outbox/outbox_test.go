@@ -2,12 +2,14 @@ package outbox
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,16 +373,16 @@ func TestLimitPerRecipient(t *testing.T) {
 func TestTwoOutboxes(t *testing.T) {
 	e := setup(t, Options{})
 	id := e.queue(Mail{Data: []byte("a"), Expires: start.Add(time.Minute)})
-	if _, _, ok, err := e.b.claim(t.Context(), id, e.now); !ok || err != nil {
+	if _, _, ok, err := e.b.claim(t.Context(), id); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if _, _, ok, err := e.outbox(Options{}).claim(t.Context(), id, e.now); ok || err != nil {
+	if _, _, ok, err := e.outbox(Options{}).claim(t.Context(), id); ok || err != nil {
 		t.Errorf("claimed twice: %v", err)
 	}
 	e.flush(2 * time.Minute)
 	e.want("while claimed", e.texts()+e.entry(id).State, Waiting)
 	id = e.queue(Mail{Data: []byte("b")})
-	e.b.claim(t.Context(), id, e.now)
+	e.b.claim(t.Context(), id)
 	e.flush(lease)
 	e.want("after the lease", e.texts(), "b")
 }
@@ -509,7 +511,8 @@ func TestPlans(t *testing.T) {
 	e := setup(t, Options{})
 	e.queue(Mail{})
 	for _, q := range []string{
-		`SELECT id, recipient, urgent FROM lith_mail INDEXED BY lith_mail_waiting WHERE state = 'waiting' AND due <= 1 ORDER BY urgent DESC, id LIMIT 1`,
+		nextDue,
+		unsaid,
 		`SELECT 1 FROM lith_mail INDEXED BY lith_mail_expires WHERE state = 'waiting' AND expires != 0 AND expires <= 1 AND (attempts = 0 OR due <= 1)`,
 		`SELECT count(*) FROM lith_mail WHERE state = 'sent' AND ended > 1`,
 		`SELECT ended FROM lith_mail WHERE recipient = 'a' AND state = 'sent' AND ended > 1 ORDER BY ended DESC LIMIT 1 OFFSET 2`,
@@ -518,7 +521,7 @@ func TestPlans(t *testing.T) {
 		`SELECT count(*) FROM lith_mail WHERE state = 'waiting'`,
 		`SELECT id FROM lith_mail WHERE state IN ('sent', 'skipped', 'failed') AND ended < 1 LIMIT 1000`,
 	} {
-		rows, err := e.db.R.Query("EXPLAIN QUERY PLAN " + q)
+		rows, err := e.db.R.Query("EXPLAIN QUERY PLAN "+q, make([]any, strings.Count(q, "?"))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -648,4 +651,311 @@ func TestFlushBesideRun(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Error(err)
 	}
+}
+
+// TestOneBadMail: mails that the server says no to do not hold up the others,
+// and a server that says no to all of them is left alone for a while.
+func TestOneBadMail(t *testing.T) {
+	e := setup(t, Options{})
+	tries := 0
+	e.send = func(_ context.Context, m mail.Message) error {
+		tries++
+		if m.Text == "bad" {
+			return &mail.Deferred{Err: errors.New("450 greylisted")}
+		}
+		return nil
+	}
+	for range pauseAnswered + 5 {
+		e.queue(Mail{Data: []byte("bad")})
+	}
+	e.queue(Mail{Data: []byte("good")})
+	e.flush(0)
+	if tries != pauseAnswered {
+		t.Errorf("%d tries", tries)
+	}
+	e.flush(time.Minute)
+	e.want("a look later", e.texts(), "good")
+}
+
+// TestUnconfirmed: a server that takes the mail and never answers gets two
+// copies, not one for each of the retries.
+func TestUnconfirmed(t *testing.T) {
+	e := setup(t, Options{})
+	tries := 0
+	e.send = func(context.Context, mail.Message) error {
+		if tries++; tries == 1 {
+			return errors.New("no route")
+		}
+		return &mail.Unconfirmed{Err: errors.New("no answer")}
+	}
+	id := e.queue(Mail{})
+	for range 10 {
+		e.flush(time.Hour)
+	}
+	if got := e.entry(id); tries != 1+maxUnconfirmed || got.State != Failed || got.Reason != "no answer" {
+		t.Errorf("%d tries, %+v", tries, got)
+	}
+}
+
+// TestBusyDatabase: another process holds the write lock as Run starts and
+// as an outcome is to be stored. Run goes on, and the mail goes out once.
+func TestBusyDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{BusyTimeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	w, err := writer.New(db, writer.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go w.Run(context.Background())
+	defer w.Close()
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	conn, err := other.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	lock := func(q string) {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Error(err)
+		}
+	}
+	sent := make(chan struct{}, 9)
+	b, err := New(db, w, Options{Log: slog.New(slog.DiscardHandler),
+		Render: func(context.Context, sqlite.Querier, Mail) (mail.Message, error) { return mail.Message{}, nil },
+		Sender: mail.SenderFunc(func(_ context.Context, m mail.Message) error {
+			if m.To != "ada@example.com" {
+				t.Errorf("To %q", m.To)
+			}
+			lock("BEGIN IMMEDIATE")
+			time.AfterFunc(200*time.Millisecond, func() { lock("ROLLBACK") })
+			sent <- struct{}{}
+			return nil
+		})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock("BEGIN IMMEDIATE")
+	if err := b.Flush(t.Context()); err == nil {
+		t.Error("no error from a locked database")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- b.Run(ctx) }()
+	time.Sleep(100 * time.Millisecond)
+	lock("ROLLBACK")
+	if err := w.Do(t.Context(), writer.Func(func(tx *writer.Tx) error {
+		_, err := Queue(tx, Mail{To: "ada@example.com", Kind: "test"})
+		return err
+	})); err != nil {
+		t.Fatal(err)
+	}
+	<-sent
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	list, err := List(t.Context(), db.R, Filter{})
+	if err != nil || len(list) != 1 || list[0].State != Sent || b.Stats().Sent != 1 {
+		t.Errorf("%+v %v, stats %+v", list, err, b.Stats())
+	}
+}
+
+// TestRenderRefuses: a mail that can never be written is given up at once.
+func TestRenderRefuses(t *testing.T) {
+	e := setup(t, Options{})
+	e.render = func(context.Context, sqlite.Querier, Mail) (mail.Message, error) {
+		return mail.Message{}, &mail.Refused{Err: errors.New("no such invoice")}
+	}
+	id := e.queue(Mail{})
+	e.flush(0)
+	e.want("refused", e.entry(id).State+" "+e.entry(id).Reason, "failed no such invoice")
+}
+
+func TestSenderPanics(t *testing.T) {
+	e := setup(t, Options{})
+	e.send = func(context.Context, mail.Message) error { panic("oops") }
+	id := e.queue(Mail{})
+	e.flush(0)
+	e.want("reason", e.entry(id).State+" "+e.entry(id).Reason, "waiting outbox: the Sender panicked: oops")
+}
+
+// TestForgetUnderWay: a mail forgotten while it is sent is no failure.
+func TestForgetUnderWay(t *testing.T) {
+	e := setup(t, Options{})
+	e.queue(Mail{})
+	e.send = func(context.Context, mail.Message) error {
+		e.do(func(tx *writer.Tx) error { return Forget(tx, "", "ada@example.com") })
+		return errors.New("no route")
+	}
+	e.flush(0)
+	if s := e.b.Stats(); s.Failed != 0 || s.Retries != 0 || s.Waiting != 0 {
+		t.Errorf("stats %+v", s)
+	}
+}
+
+// TestPendingOnlyUntried: neither Pending nor SetData reaches a mail that an
+// attempt has started on, or Pending one that has expired.
+func TestPendingOnlyUntried(t *testing.T) {
+	e := setup(t, Options{})
+	e.queue(Mail{Key: "expired", NotBefore: time.Now(), Expires: time.Now().Add(-time.Minute)})
+	id := e.queue(Mail{Key: "tried"})
+	e.do(func(tx *writer.Tx) error {
+		if _, ok, err := Pending(tx, "expired", "test"); ok || err != nil {
+			t.Errorf("an expired mail is pending: %v", err)
+		}
+		return nil
+	})
+	e.send = func(context.Context, mail.Message) error { return errors.New("no route") }
+	e.flush(0)
+	err := e.w.Do(t.Context(), writer.Func(func(tx *writer.Tx) error {
+		if _, ok, err := Pending(tx, "tried", "test"); ok || err != nil {
+			t.Errorf("a tried mail is pending: %v", err)
+		}
+		return SetData(tx, id, []byte("new"))
+	}))
+	if err == nil || e.entry(id).State != Waiting {
+		t.Errorf("SetData on a tried mail: %v", err)
+	}
+}
+
+// TestQueued: an entry says when its mail was queued, also one for later.
+func TestQueued(t *testing.T) {
+	e := setup(t, Options{})
+	later := time.Now().Add(48 * time.Hour)
+	id := e.queue(Mail{Kind: "reminder", Key: "person:7", NotBefore: later})
+	e.queue(Mail{})
+	if got := e.entry(id); time.Since(got.Queued) > time.Minute || got.Due.Unix() != later.Unix() {
+		t.Errorf("%+v", got)
+	}
+	for _, f := range []Filter{{Kind: "reminder"}, {Key: "person:7"}} {
+		if list, err := List(t.Context(), e.db.R, f); err != nil || len(list) != 1 || list[0].ID != id {
+			t.Errorf("%+v: %+v %v", f, list, err)
+		}
+	}
+}
+
+// TestTopic: every command that changes a mail touches Topic.
+func TestTopic(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerHour: 1}})
+	touched := func(what string, want bool) {
+		t.Helper()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if slices.Contains(e.topics, Topic) != want {
+			t.Errorf("%s: topics %q", what, e.topics)
+		}
+		e.topics = nil
+	}
+	e.flush(0)
+	touched("nothing to do", false)
+	e.queue(Mail{Key: "a", Data: []byte("x")})
+	touched("Queue", true)
+	e.do(func(tx *writer.Tx) error { return SetData(tx, 1, []byte("y")) })
+	touched("SetData", true)
+	e.send = func(context.Context, mail.Message) error { return errors.New("no route") }
+	if _, _, _, err := e.b.claim(t.Context(), 1); err != nil {
+		t.Error(err)
+	}
+	touched("claim", true)
+	if err := e.b.record(t.Context(), Mail{ID: 1}, false, errors.New("no route")); err != nil {
+		t.Error(err)
+	}
+	touched("a retry", true)
+	e.send = nil
+	e.flush(time.Hour)
+	touched("sent", true)
+	e.queue(Mail{Key: "b"})
+	touched("Queue", true)
+	e.flush(0)
+	touched("held", true)
+	e.flush(0)
+	touched("still held", false)
+	e.do(func(tx *writer.Tx) error { return Forget(tx, "b", "") })
+	touched("Forget", true)
+}
+
+func TestGap(t *testing.T) {
+	const gap = 60 * time.Millisecond
+	e := setup(t, Options{Limits: Limits{Gap: gap}})
+	var at []time.Time
+	e.send = func(context.Context, mail.Message) error { at = append(at, time.Now()); return nil }
+	for range 3 {
+		e.queue(Mail{})
+	}
+	e.flush(0)
+	if len(at) != 3 || at[1].Sub(at[0]) < gap || at[2].Sub(at[1]) < gap {
+		t.Errorf("sent at %v", at)
+	}
+}
+
+// TestWake: Run looks again at a Wake, and at its tick.
+func TestWake(t *testing.T) {
+	for _, tick := range []time.Duration{time.Hour, 20 * time.Millisecond} {
+		e := setup(t, Options{})
+		e.b.tick = tick
+		var broken atomic.Bool
+		broken.Store(true)
+		tried := make(chan bool, 1000)
+		e.b.o.Sender = mail.SenderFunc(func(context.Context, mail.Message) error {
+			tried <- broken.Load()
+			if broken.Load() {
+				return errors.New("bad settings")
+			}
+			return nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- e.b.Run(ctx) }()
+		id := e.queue(Mail{})
+		<-tried
+		for e.entry(id).Reason == "" {
+			time.Sleep(time.Millisecond)
+		}
+		broken.Store(false)
+		e.do(func(tx *writer.Tx) error {
+			_, err := tx.Exec(`UPDATE lith_mail SET due = 0`)
+			return err
+		})
+		if tick == time.Hour {
+			e.b.Wake()
+		}
+		select {
+		case <-tried:
+		case <-time.After(5 * time.Second):
+			t.Errorf("tick %v: no second look", tick)
+		}
+		cancel()
+		<-done
+	}
+}
+
+func TestOwnGiveUp(t *testing.T) {
+	e := setup(t, Options{GiveUp: 2 * time.Minute})
+	e.send = func(context.Context, mail.Message) error { return errors.New(strings.Repeat("no route ", 100)) }
+	id := e.queue(Mail{})
+	e.flush(0)
+	e.want("after one attempt", e.entry(id).State, Waiting)
+	e.flush(time.Minute)
+	if got := e.entry(id); got.State != Failed || len(got.Reason) != 500 {
+		t.Errorf("after the second: %+v", got)
+	}
+}
+
+// TestClockCameBack: mails sent while the clock ran ahead hold nobody up.
+func TestClockCameBack(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerHour: 2, PerRecipientHour: 1}})
+	e.queue(Mail{Data: []byte("a")})
+	e.flush(1000 * time.Hour)
+	e.now = start
+	e.queue(Mail{Data: []byte("b")})
+	e.flush(0)
+	e.want("sent", e.texts(), "a b")
 }

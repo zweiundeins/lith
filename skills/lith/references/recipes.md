@@ -1248,7 +1248,8 @@ func (c Invite) Apply(tx *writer.Tx) error {
 ```
 
 `Render` writes the mail later, from the state of then: `Data` holds ids, not
-finished text, and a mail that lost its point returns `outbox.Skip(reason)`.
+finished text. A mail that lost its point returns `outbox.Skip(reason)`, one
+that can never be written a `*mail.Refused`.
 
 ```go
 // render writes a mail as its row and the database stand now.
@@ -1276,8 +1277,8 @@ func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message,
 - A mail can go out twice after a crash (the same Message-ID); never put
   anything in it that must happen once.
 - `Urgent` for a person who waits (the sign-in), `Secret` for a row with a
-  link that signs in, `Expires` for both. `Secret` wipes the row, not the WAL
-  or the replica, so the link itself must run out. To keep a token out of the
+  link that signs in, `Expires` for both. `Secret` wipes the row, not the
+  file's free pages, the WAL or the replica, so the link itself must run out. To keep a token out of the
   row, let `Render` make it and store its hash with `w.Do`.
 - In tests, `box.Flush(ctx)` sends what is due and returns, without `Run`.
 - `outbox.Forget(tx, key, email)` belongs in the command that deletes an

@@ -28,6 +28,26 @@ Permanent reports whether err is or wraps a Refused.
 
 ## Types
 
+### type Deferred {#Deferred}
+
+```go
+type Deferred struct{ Err error }
+```
+
+Deferred wraps the server's answer to a mail that it does not take now. The server works, so other mails may go through.
+
+#### func (*Deferred) Error {#Deferred.Error}
+
+```go
+func (d *Deferred) Error() string
+```
+
+#### func (*Deferred) Unwrap {#Deferred.Unwrap}
+
+```go
+func (d *Deferred) Unwrap() error
+```
+
 ### type File {#File}
 
 ```go
@@ -72,7 +92,7 @@ Send logs m.
 
 ```go
 type Message struct {
-	// ID is the local part of the Message-ID, random if empty. A mail sent
+	// ID is the local part of the Message-ID, ASCII, random if empty. A mail sent
 	// again under the same ID can be recognised as a repeat.
 	ID      string
 	To      string
@@ -121,13 +141,16 @@ func (r *Refused) Unwrap() error
 ```go
 type SMTP struct {
 	Host     string
-	Port     int
+	Port     int    // 587 if zero
 	User     string // "" sends without a login
 	Password string
 	From     mail.Address
-	Timeout  time.Duration // of one whole send, 30s if zero
+	// Timeout is for a send up to the end of its content, 30s if zero. The
+	// server's answer to that may take three minutes more.
+	Timeout time.Duration
 	// Plaintext allows a server without STARTTLS, such as a relay on the
-	// local network. A login still needs TLS or a loopback address.
+	// local network, or with a certificate that does not verify. A login
+	// still needs TLS and a good certificate, or a loopback address.
 	Plaintext bool
 
 }
@@ -157,7 +180,7 @@ LogValue keeps the password out of the log.
 func (s SMTP) Send(ctx context.Context, m Message) error
 ```
 
-Send delivers m. Once the server has accepted the mail Send returns nil, also when the connection breaks after that.
+Send delivers m. Once the server has accepted the mail Send returns nil, also when the connection breaks after that. What the server answers about this mail is a Refused or a Deferred, no answer to the finished mail an Unconfirmed, and anything else a plain error.
 
 #### func (SMTP) String {#SMTP.String}
 
@@ -175,7 +198,7 @@ type Sender interface {
 }
 ```
 
-A Sender delivers a message. It returns a Refused for a mail that no retry would deliver.
+A Sender delivers a message. How it fails tells a queue what to do next: Refused gives the mail up, Deferred and Unconfirmed concern this mail alone, and any other error means that the server cannot be used now.
 
 ### type SenderFunc {#SenderFunc}
 
@@ -192,3 +215,23 @@ func (f SenderFunc) Send(ctx context.Context, m Message) error
 ```
 
 Send calls f.
+
+### type Unconfirmed {#Unconfirmed}
+
+```go
+type Unconfirmed struct{ Err error }
+```
+
+Unconfirmed wraps the error of a mail that was sent in full, but whose answer did not arrive: the server may have it, and a retry may deliver a second copy.
+
+#### func (*Unconfirmed) Error {#Unconfirmed.Error}
+
+```go
+func (u *Unconfirmed) Error() string
+```
+
+#### func (*Unconfirmed) Unwrap {#Unconfirmed.Unwrap}
+
+```go
+func (u *Unconfirmed) Unwrap() error
+```

@@ -24,10 +24,19 @@ const (
 	// grace is how long a send under way may still take once Run is to stop.
 	// Cut off while the server answers, a delivered mail would go out again.
 	grace = 5 * time.Second
-	// pauseAfter sends in a row that failed without a refusal, the mail
-	// server is taken to be down and the rest waits for the next look.
-	pauseAfter = 3
-	held       = "held: "
+	// recordFor is how long the outcome of an attempt is tried to be stored.
+	recordFor = 30 * time.Second
+	// After pauseAfter failures in a row the server is taken to be down, and
+	// the rest waits for the next look. Mails that it answered with a no
+	// show that it works, but pauseAnswered of them in a row look like a no
+	// to every mail.
+	pauseAfter    = 3
+	pauseAnswered = 20
+	// maxUnconfirmed is how many copies of a mail may go to a server that
+	// takes it and never answers.
+	maxUnconfirmed = 2
+	held           = "held: "
+	batch          = 1000 // rows a command changes at most
 )
 
 // Options configure an Outbox. Sender and Render are required.
@@ -36,9 +45,10 @@ type Options struct {
 	// Render writes a mail from its row. q is a read transaction of its
 	// own, so all of Render reads one state of the database, the one of
 	// now rather than of when the mail was queued. It returns Skip for a
-	// mail that is no longer worth sending. Any other error is logged and
-	// tried again. Render must not call the network, and leaves the
-	// Message's ID to the Outbox.
+	// mail that is no longer worth sending, and a *mail.Refused for one that
+	// it can never write. Any other error is logged and tried again. Render
+	// must not call the network. It leaves the Message's ID to the Outbox,
+	// and may leave out To: the limits, List and Forget go by the row's.
 	//
 	// Render may wait for a command (Writer.Do), such as one that stores the
 	// hash of a new sign-in token, so that the token itself is in no row. q
@@ -55,15 +65,15 @@ type Options struct {
 	// (default 30 days, at least 24h).
 	Keep time.Duration
 	Log  *slog.Logger     // slog.Default() if nil
-	Now  func() time.Time // time.Now if nil
+	Now  func() time.Time // time.Now if nil; Queue always stamps with time.Now
 }
 
 // Limits hold mails back until they fit; they drop none. Zero is no limit.
-// They count the mails sent as the table has them, so a restart changes
-// nothing.
+// They count the mails sent as this database's table has them, so a restart
+// changes nothing, and Outboxes of several databases do not share them.
 type Limits struct {
 	// PerHour and PerDay are over the last 60 minutes and 24 hours. The
-	// last tenth of each is for Urgent mails.
+	// last tenth of each, rounded down, is for Urgent mails.
 	PerHour, PerDay int
 	// PerRecipientHour counts per address, for Urgent mails too.
 	PerRecipientHour int
@@ -88,10 +98,12 @@ type Outbox struct {
 	wake chan struct{}
 
 	grace time.Duration // the constant, shorter in tests
+	tick  time.Duration // a minute, another in tests
 
 	started   atomic.Bool
-	pass      sync.Mutex // held by a flush: guards failures and lastSweep
-	failures  int        // sends in a row that failed without a refusal
+	pass      sync.Mutex // held by a flush: guards failures, noes and lastSweep
+	failures  int        // sends in a row that found no working server
+	noes      int        // sends in a row that the server answered with a no
 	mu        sync.Mutex
 	stats     Stats
 	lastSweep time.Time
@@ -130,7 +142,7 @@ func New(db *sqlite.DB, w *writer.Writer, o Options) (*Outbox, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Outbox{db: db, w: w, o: o, grace: grace, wake: make(chan struct{}, 1)}, nil
+	return &Outbox{db: db, w: w, o: o, grace: grace, tick: time.Minute, wake: make(chan struct{}, 1)}, nil
 }
 
 // Wake has the Outbox look at the queue now. Queue does that itself: Wake is
@@ -156,8 +168,8 @@ func (b *Outbox) count(f func(*Stats)) {
 }
 
 // Run sends due mails, one at a time, whenever a command queues one and once
-// a minute besides. It returns when ctx ends, with nil, or at once if it
-// cannot create the table. A send under way when ctx ends has five more
+// a minute besides, and logs what goes wrong. It returns nil when ctx ends,
+// and an error only if it is called twice. A send under way when ctx ends has five more
 // seconds; after them it is cut off, and its mail is due again. Cancel ctx
 // and wait for Run before closing the writer: the outcome of the last mail
 // is still to be recorded.
@@ -166,13 +178,7 @@ func (b *Outbox) Run(ctx context.Context) error {
 		return errors.New("outbox: Run called twice")
 	}
 	news := b.w.Subscribe[queued](ctx, 1)
-	if err := b.do(ctx, func(*writer.Tx) error { return nil }); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return err
-	}
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(b.tick)
 	defer t.Stop()
 	for {
 		if err := b.Flush(ctx); err != nil && ctx.Err() == nil {
@@ -198,7 +204,7 @@ func (b *Outbox) Run(ctx context.Context) error {
 func (b *Outbox) Flush(ctx context.Context) error {
 	b.pass.Lock()
 	defer b.pass.Unlock()
-	b.failures = 0
+	b.failures, b.noes = 0, 0
 	if now := b.o.Now(); now.Sub(b.lastSweep) >= time.Hour {
 		if err := b.sweep(ctx, now); err != nil {
 			return err
@@ -248,8 +254,18 @@ type next struct {
 	expired bool
 	urgent  bool
 	hold    string    // the limit that holds the mail, "" if none does
+	unsaid  bool      // some mail that this limit holds has another reason
 	until   time.Time // when a held recipient has room again, zero for the other limits
 }
+
+const (
+	// nextDue goes by due, not by id: a mail that failed gets behind those
+	// that have waited longer.
+	nextDue = `SELECT id, recipient FROM lith_mail INDEXED BY lith_mail_waiting
+		WHERE state = 'waiting' AND urgent = ? AND due <= ? ORDER BY due, id LIMIT 1`
+	// unsaid finds the mails that a limit holds and whose reason is another.
+	unsaid = `SELECT id FROM lith_mail WHERE state = 'waiting' AND reason != ?1 AND due <= ?2 AND urgent <= ?3`
+)
 
 // look finds the mail to send next, and what stands in its way.
 func (b *Outbox) look(ctx context.Context, now time.Time) (next, error) {
@@ -260,8 +276,12 @@ func (b *Outbox) look(ctx context.Context, now time.Time) (next, error) {
 			return n, err
 		}
 		var to string
-		err = tx.QueryRowContext(ctx, `SELECT id, recipient, urgent FROM lith_mail INDEXED BY lith_mail_waiting
-			WHERE state = 'waiting' AND due <= ? ORDER BY urgent DESC, id LIMIT 1`, at).Scan(&n.id, &to, &n.urgent)
+		for _, n.urgent = range []bool{true, false} {
+			err = tx.QueryRowContext(ctx, nextDue, n.urgent, at).Scan(&n.id, &to)
+			if !errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return n, nil
 		}
@@ -278,7 +298,7 @@ func (b *Outbox) look(ctx context.Context, now time.Time) (next, error) {
 				continue
 			}
 			var used int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lith_mail WHERE state = 'sent' AND ended > ?`, now.Add(-w.window).Unix()).Scan(&used); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lith_mail WHERE state = 'sent' AND ended > ? AND ended <= ?`, now.Add(-w.window).Unix(), at).Scan(&used); err != nil {
 				return n, err
 			}
 			room := w.limit
@@ -287,14 +307,15 @@ func (b *Outbox) look(ctx context.Context, now time.Time) (next, error) {
 			}
 			if used >= room {
 				n.hold = w.reason
-				return n, nil
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+unsaid+`)`, held+n.hold, at, n.urgent).Scan(&n.unsaid)
+				return n, err
 			}
 		}
 		if l.PerRecipientHour > 0 {
 			// The oldest of the newest PerRecipientHour mails to them.
 			var ended int64
-			err := tx.QueryRowContext(ctx, `SELECT ended FROM lith_mail WHERE recipient = ? AND state = 'sent' AND ended > ?
-				ORDER BY ended DESC LIMIT 1 OFFSET ?`, to, now.Add(-time.Hour).Unix(), l.PerRecipientHour-1).Scan(&ended)
+			err := tx.QueryRowContext(ctx, `SELECT ended FROM lith_mail WHERE recipient = ? AND state = 'sent' AND ended > ? AND ended <= ?
+				ORDER BY ended DESC LIMIT 1 OFFSET ?`, to, now.Add(-time.Hour).Unix(), at, l.PerRecipientHour-1).Scan(&ended)
 			if err == nil {
 				n.hold, n.until = "limit per recipient", time.Unix(ended, 0).Add(time.Hour)
 			} else if !errors.Is(err, sql.ErrNoRows) {
@@ -325,12 +346,13 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 		return true, err
 	case n.hold != "":
 		// Every mail that the limit holds, so that List can say why.
-		_, err := b.exec(ctx, `UPDATE lith_mail SET reason = ?1 WHERE state = 'waiting' AND due <= ?2 AND urgent <= ?3 AND reason != ?1`,
-			held+n.hold, now.Unix(), n.urgent)
+		for changed := int64(batch); n.unsaid && changed == batch && err == nil && ctx.Err() == nil; {
+			changed, err = b.exec(ctx, `UPDATE lith_mail SET reason = ?1 WHERE id IN (`+unsaid+` LIMIT ?4)`, held+n.hold, now.Unix(), n.urgent, batch)
+		}
 		return false, err
 	}
 
-	m, id, ok, err := b.claim(ctx, n.id, now)
+	m, id, ok, err := b.claim(ctx, n.id)
 	if err != nil || !ok {
 		return true, err
 	}
@@ -341,10 +363,17 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 	sending := err == nil
 	if sending {
 		msg.ID = id
-		err = b.o.Sender.Send(sendCtx, msg)
+		if msg.To == "" {
+			msg.To = m.To
+		}
+		err = b.send(sendCtx, msg)
+		b.judge(err)
+	}
+	if err != nil {
+		b.logFailure(m, err)
 	}
 	cut := err != nil && ctx.Err() != nil && sendCtx.Err() != nil
-	if err := b.record(ctx, m, sending, cut, err); err != nil {
+	if err := b.record(ctx, m, cut, err); err != nil {
 		return false, err
 	}
 	if sending && b.o.Limits.Gap > 0 {
@@ -353,18 +382,61 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 		case <-time.After(b.o.Limits.Gap):
 		}
 	}
-	return b.failures < pauseAfter, nil
+	return b.failures < pauseAfter && b.noes < pauseAnswered, nil
+}
+
+// send calls the Sender. A panic is its error, as in render.
+func (b *Outbox) send(ctx context.Context, msg mail.Message) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("outbox: the Sender panicked: %v", r)
+		}
+	}()
+	return b.o.Sender.Send(ctx, msg)
+}
+
+// answered reports whether err is the server's no to this mail.
+func answered(err error) bool {
+	_, deferred := errors.AsType[*mail.Deferred](err)
+	return deferred || mail.Permanent(err)
+}
+
+// judge counts what a send says about the server.
+func (b *Outbox) judge(err error) {
+	switch {
+	case err == nil:
+		b.failures, b.noes = 0, 0
+	case answered(err):
+		b.failures = 0
+		b.noes++
+	default:
+		b.failures++
+	}
+}
+
+// logFailure leaves out a server's answer to the mail, which tends to name
+// the recipient: List has it, and Forget reaches it there.
+func (b *Outbox) logFailure(m Mail, err error) {
+	if _, ok := errors.AsType[skip](err); ok {
+		return
+	}
+	text := reason(err)
+	if answered(err) {
+		text = "answered with a no, see List"
+	}
+	b.o.Log.Warn("mail not sent", "id", m.ID, "kind", m.Kind, "err", text)
 }
 
 // claim takes the mail for one attempt, unless another Outbox did.
-func (b *Outbox) claim(ctx context.Context, id int64, now time.Time) (m Mail, message string, ok bool, err error) {
+func (b *Outbox) claim(ctx context.Context, id int64) (m Mail, message string, ok bool, err error) {
 	err = b.do(ctx, func(tx *writer.Tx) error {
-		var queued int64
+		now := b.o.Now() // the writer may have been busy since the look
+		var notBefore int64
 		var err error
 		m, ok, err = scanMail(tx.QueryRow(`UPDATE lith_mail SET attempts = attempts + 1, due = ?1, reason = ''
-			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message, queued`,
-			now.Add(lease).Unix(), id, now.Unix()), &message, &queued)
-		m.NotBefore = time.Unix(queued, 0)
+			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message, not_before`,
+			now.Add(lease).Unix(), id, now.Unix()), &message, &notBefore)
+		m.NotBefore = time.Unix(notBefore, 0)
 		if ok {
 			tx.Touch(Topic)
 		}
@@ -387,64 +459,78 @@ func (b *Outbox) render(ctx context.Context, m Mail) (mail.Message, error) {
 }
 
 // record stores how an attempt ended. cut is an attempt that Run broke off
-// to stop.
-func (b *Outbox) record(ctx context.Context, m Mail, sending, cut bool, outcome error) error {
+// to stop. A database that is busy, as when two processes overlap in a
+// deploy, is asked again for a while: a mail whose outcome is lost goes out
+// once more.
+func (b *Outbox) record(ctx context.Context, m Mail, cut bool, outcome error) error {
+	limit, begun := recordFor, time.Now()
+	if ctx.Err() != nil {
+		limit = b.grace
+	}
+	for wait := 100 * time.Millisecond; ; wait *= 2 {
+		counted, err := b.recordOnce(ctx, m, cut, outcome)
+		if err == nil {
+			b.count(counted)
+			return nil
+		}
+		if errors.Is(err, writer.ErrClosed) || time.Since(begun)+wait > limit {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}
+
+// recordOnce is one try of record. counted adds the outcome to the Stats.
+func (b *Outbox) recordOnce(ctx context.Context, m Mail, cut bool, outcome error) (counted func(*Stats), err error) {
 	now := b.o.Now()
-	end := func(state, reason string) (int64, error) {
-		return b.exec(ctx, `UPDATE lith_mail SET state = ?, reason = ?, ended = ?, data = iif(secret, '', data) WHERE id = ? AND state = 'waiting'`,
-			state, reason, now.Unix(), m.ID)
-	}
-	if outcome == nil {
-		b.failures = 0
-		b.count(func(s *Stats) { s.Sent++ })
-		_, err := end(Sent, "")
-		return err
-	}
-	if s, ok := errors.AsType[skip](outcome); ok {
-		b.count(func(s *Stats) { s.Skipped++ })
-		_, err := end(Skipped, string(s))
-		return err
-	}
-	if cut {
-		// The attempt does not count, and the mail is due.
-		_, err := b.exec(ctx, `UPDATE lith_mail SET attempts = attempts - 1, due = ? WHERE id = ? AND state = 'waiting'`, now.Unix(), m.ID)
-		return err
-	}
-	reason := strings.ToValidUTF8(outcome.Error(), "")
-	if len(reason) > 500 {
-		reason = strings.ToValidUTF8(reason[:500], "")
-	}
-	permanent := mail.Permanent(outcome)
-	if sending && !permanent {
-		b.failures++
-	}
-	retry := false
-	err := b.do(ctx, func(tx *writer.Tx) error {
-		var attempts int
-		err := tx.QueryRow(`SELECT attempts FROM lith_mail WHERE id = ? AND state = 'waiting'`, m.ID).Scan(&attempts)
+	counted = func(*Stats) {}
+	skipped, isSkip := errors.AsType[skip](outcome)
+	_, unsure := errors.AsType[*mail.Unconfirmed](outcome)
+	err = b.do(ctx, func(tx *writer.Tx) error {
+		var attempts, unconfirmed int
+		err := tx.QueryRow(`SELECT attempts, unconfirmed FROM lith_mail WHERE id = ? AND state = 'waiting'`, m.ID).Scan(&attempts, &unconfirmed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // forgotten meanwhile
 		}
 		if err != nil {
 			return err
 		}
-		tx.Touch(Topic)
-		if retry = !permanent && waited(attempts) <= b.o.GiveUp; retry {
-			_, err = tx.Exec(`UPDATE lith_mail SET due = ?, reason = ? WHERE id = ?`, now.Add(backoff(attempts)).Unix(), reason, m.ID)
+		if unsure {
+			unconfirmed++
+		}
+		end := func(state, reason string, count func(*Stats)) error {
+			counted = count
+			_, err := tx.Exec(`UPDATE lith_mail SET state = ?, reason = ?, ended = ?, data = iif(secret, '', data) WHERE id = ?`, state, reason, now.Unix(), m.ID)
 			return err
 		}
-		_, err = tx.Exec(`UPDATE lith_mail SET state = 'failed', reason = ?, ended = ?, data = iif(secret, '', data) WHERE id = ?`, reason, now.Unix(), m.ID)
-		return err
-	})
-	b.count(func(s *Stats) {
-		if retry {
-			s.Retries++
-		} else {
-			s.Failed++
+		again := func(attempts int, due time.Time, reason string) error {
+			_, err := tx.Exec(`UPDATE lith_mail SET attempts = ?, unconfirmed = ?, due = ?, reason = ? WHERE id = ?`, attempts, unconfirmed, due.Unix(), reason, m.ID)
+			return err
 		}
+		tx.Touch(Topic)
+		switch {
+		case outcome == nil:
+			return end(Sent, "", func(s *Stats) { s.Sent++ })
+		case isSkip:
+			return end(Skipped, string(skipped), func(s *Stats) { s.Skipped++ })
+		case mail.Permanent(outcome) || unconfirmed >= maxUnconfirmed || !cut && waited(attempts) > b.o.GiveUp:
+			return end(Failed, reason(outcome), func(s *Stats) { s.Failed++ })
+		case cut:
+			return again(attempts-1, now, "")
+		}
+		counted = func(s *Stats) { s.Retries++ }
+		return again(attempts, now.Add(backoff(attempts)), reason(outcome))
 	})
-	b.o.Log.Warn("mail failed", "id", m.ID, "kind", m.Kind, "retry", retry, "err", reason)
-	return err
+	return counted, err
+}
+
+// reason is an error as the table keeps it.
+func reason(err error) string {
+	s := strings.ToValidUTF8(err.Error(), "")
+	if len(s) > 500 {
+		s = strings.ToValidUTF8(s[:500], "")
+	}
+	return s
 }
 
 // backoff is the wait after a mail's nth attempt.
@@ -463,12 +549,12 @@ func waited(n int) (d time.Duration) {
 	return d
 }
 
-// sweep deletes the finished mails older than Keep, a thousand a command.
+// sweep deletes the finished mails older than Keep.
 func (b *Outbox) sweep(ctx context.Context, now time.Time) error {
 	for ctx.Err() == nil {
 		n, err := b.exec(ctx, `DELETE FROM lith_mail WHERE id IN (SELECT id FROM lith_mail
-			WHERE state IN ('sent', 'skipped', 'failed') AND ended < ? LIMIT 1000)`, now.Add(-b.o.Keep).Unix())
-		if err != nil || n < 1000 {
+			WHERE state IN ('sent', 'skipped', 'failed') AND ended < ? LIMIT ?)`, now.Add(-b.o.Keep).Unix(), batch)
+		if err != nil || n < batch {
 			return err
 		}
 	}
@@ -478,7 +564,7 @@ func (b *Outbox) sweep(ctx context.Context, now time.Time) error {
 func (b *Outbox) gauge(ctx context.Context) error {
 	var waiting, heldBack int
 	var oldest int64
-	err := b.db.R.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE reason LIKE 'held: %'), coalesce(min(queued) FILTER (WHERE queued <= ?), 0)
+	err := b.db.R.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE reason LIKE 'held: %'), coalesce(min(not_before) FILTER (WHERE not_before <= ?), 0)
 		FROM lith_mail WHERE state = 'waiting'`, b.o.Now().Unix()).Scan(&waiting, &heldBack, &oldest)
 	if err != nil {
 		return err

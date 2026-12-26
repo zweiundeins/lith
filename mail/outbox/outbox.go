@@ -13,26 +13,33 @@
 //	box, err := outbox.New(db, w, outbox.Options{Sender: smtp, Render: render})
 //	go box.Run(ctx) // cancel ctx and wait for Run before closing the writer
 //
+// The limits are per database. An app with a database per tenant and one mail
+// server for all of them keeps the queue in a database that they share.
+//
 // # At least once
 //
 // A mail can go out twice: after a crash between the server's answer and
 // the commit that records it, the row is due again. Both copies carry the
 // same Message-ID. An ordinary stop does not do it: Run waits for the answer
-// of the mail under way, for up to five seconds.
+// of the mail under way, for up to five seconds. A server that takes a mail
+// and does not answer within three minutes gets it once more, and then never
+// again: that mail ends as Failed.
 //
-// Run one Outbox per database, so one per tenant where each has a database.
+// Run one Outbox per database.
 // While two processes overlap in a deploy both may run: each mail is
 // claimed in a command before it is sent, so only one of them sends it.
 //
 // # Secrets
 //
-// A Secret mail's Data is wiped from its row once the mail is done, but the
-// WAL and a replica keep it for as long as they keep old pages. What
+// A Secret mail's Data is wiped from its row once the mail is done, and Forget
+// deletes rows, but their bytes stay in the database file until SQLite reuses
+// the space, and in the WAL and a replica as long as those keep old pages. What
 // protects a sign-in link is that the link itself runs out, or that it never
 // is in Data: Options.Render can make the token as the mail goes out.
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -60,7 +67,8 @@ const (
 )
 
 // The table: address is Mail.To as given, recipient its bare address, for the
-// limit, Forget and List. It is created in the first command that needs it,
+// limit, Forget and List; attempts of which the server never confirmed the mail
+// are also counted in unconfirmed. The table is created in the first command that needs it,
 // as writer.Once creates lith_ops. Times are unix seconds; 0 is none.
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS lith_mail (
@@ -75,13 +83,15 @@ var schema = []string{
 	secret    INTEGER NOT NULL,
 	state     TEXT NOT NULL,
 	reason    TEXT NOT NULL DEFAULT '',
-	attempts  INTEGER NOT NULL DEFAULT 0,
-	queued    INTEGER NOT NULL,
-	due       INTEGER NOT NULL,
-	expires   INTEGER NOT NULL,
-	ended     INTEGER NOT NULL DEFAULT 0
+	attempts    INTEGER NOT NULL DEFAULT 0,
+	unconfirmed INTEGER NOT NULL DEFAULT 0,
+	queued      INTEGER NOT NULL,
+	not_before  INTEGER NOT NULL,
+	due         INTEGER NOT NULL,
+	expires     INTEGER NOT NULL,
+	ended       INTEGER NOT NULL DEFAULT 0
 ) STRICT`,
-	`CREATE INDEX IF NOT EXISTS lith_mail_waiting ON lith_mail (urgent DESC, id) WHERE state = 'waiting'`,
+	`CREATE INDEX IF NOT EXISTS lith_mail_waiting ON lith_mail (urgent, due, id) WHERE state = 'waiting'`,
 	`CREATE INDEX IF NOT EXISTS lith_mail_expires ON lith_mail (expires) WHERE state = 'waiting' AND expires != 0`,
 	`CREATE INDEX IF NOT EXISTS lith_mail_ended ON lith_mail (state, ended)`,
 	`CREATE INDEX IF NOT EXISTS lith_mail_recipient ON lith_mail (recipient, state, ended)`,
@@ -121,7 +131,7 @@ type queued struct{}
 // Mail is a mail in the queue: what Render needs to write it, not the
 // finished mail.
 type Mail struct {
-	ID   int64  // set by Queue
+	ID   int64  // Queue ignores it and returns the new one
 	To   string // "ada@example.com" or "Ada <ada@example.com>"
 	Kind string // which mail it is, for Render
 	// Key is the app's own reference, such as "person:7", for Pending,
@@ -139,7 +149,8 @@ type Mail struct {
 }
 
 // Queue stores m in the command's transaction and wakes the Outbox once the
-// command has committed. It returns the mail's ID.
+// command has committed. It returns the mail's ID. An address that is none is
+// no error here, where it would undo the whole command: that mail fails.
 func Queue(tx *writer.Tx, m Mail) (int64, error) {
 	if m.To == "" || m.Kind == "" {
 		return 0, errors.New("outbox: a mail needs To and Kind")
@@ -147,13 +158,11 @@ func Queue(tx *writer.Tx, m Mail) (int64, error) {
 	if err := tables(tx); err != nil {
 		return 0, err
 	}
-	since := m.NotBefore
-	if since.IsZero() {
-		since = time.Now()
-	}
-	res, err := tx.Exec(`INSERT INTO lith_mail (message, address, recipient, kind, key, data, urgent, secret, state, queued, due, expires)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
-		rand.Text(), m.To, bare(m.To), m.Kind, m.Key, string(m.Data), m.Urgent, m.Secret, since.Unix(), since.Unix(), unix(m.Expires))
+	now := time.Now()
+	notBefore := cmp.Or(unix(m.NotBefore), now.Unix())
+	res, err := tx.Exec(`INSERT INTO lith_mail (message, address, recipient, kind, key, data, urgent, secret, state, queued, not_before, due, expires)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)`,
+		rand.Text(), m.To, bare(m.To), m.Kind, m.Key, string(m.Data), m.Urgent, m.Secret, now.Unix(), notBefore, notBefore, unix(m.Expires))
 	if err != nil {
 		return 0, err
 	}
@@ -198,14 +207,14 @@ func scanMail(row *sql.Row, more ...any) (m Mail, ok bool, err error) {
 }
 
 // Pending returns the newest mail of key and kind that no attempt has
-// started on, so that a command can add to it with SetData instead of
+// started on and that has not expired, so that a command can add to it with SetData instead of
 // queueing another. ok is false if there is none.
 func Pending(tx *writer.Tx, key, kind string) (m Mail, ok bool, err error) {
 	if err := tables(tx); err != nil {
 		return m, false, err
 	}
 	return scanMail(tx.QueryRow(`SELECT `+mailColumns+` FROM lith_mail
-		WHERE key = ? AND kind = ? AND state = 'waiting' AND attempts = 0 ORDER BY id DESC LIMIT 1`, key, kind))
+		WHERE key = ? AND kind = ? AND state = 'waiting' AND attempts = 0 AND (expires = 0 OR expires > ?) ORDER BY id DESC LIMIT 1`, key, kind, time.Now().Unix()))
 }
 
 // SetData replaces the Data of a mail that Pending returned in the same
@@ -252,6 +261,8 @@ func Forget(tx *writer.Tx, key, to string) error {
 type Filter struct {
 	State  string
 	To     string
+	Kind   string
+	Key    string
 	Before int64 // only IDs below this: the last ID of the page before
 	Limit  int   // 100 if zero
 }
@@ -277,8 +288,9 @@ func List(ctx context.Context, q sqlite.Querier, f Filter) ([]Entry, error) {
 		f.Limit = 100
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id, address, kind, key, state, reason, attempts, queued, due, ended FROM lith_mail
-		WHERE (?1 = '' OR state = ?1) AND (?2 = '' OR recipient = ?2) AND (?3 = 0 OR id < ?3) ORDER BY id DESC LIMIT ?4`,
-		f.State, bare(f.To), f.Before, f.Limit)
+		WHERE (?1 = '' OR state = ?1) AND (?2 = '' OR recipient = ?2) AND (?3 = 0 OR id < ?3)
+			AND (?5 = '' OR kind = ?5) AND (?6 = '' OR key = ?6) ORDER BY id DESC LIMIT ?4`,
+		f.State, bare(f.To), f.Before, f.Limit, f.Kind, f.Key)
 	if noTable(err) {
 		return nil, nil
 	}

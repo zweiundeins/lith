@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -175,8 +177,10 @@ func TestInjection(t *testing.T) {
 type server struct {
 	answers  map[string]string // by command; "." answers the content
 	starttls *tls.Config
-	hangUp   bool // closes after it accepted the content
-	silent   bool // never greets
+	hangUp   bool   // closes after it accepted the content
+	silent   bool   // never greets
+	mute     bool   // takes the content and never answers it
+	auth     string // "PLAIN" if empty
 }
 
 // serve answers one session and returns the lines it read.
@@ -204,6 +208,9 @@ func (s server) serve(conn net.Conn) (lines []string) {
 		if data {
 			if l == "." {
 				data = false
+				if s.mute {
+					continue
+				}
 				answer(".", "250 queued")
 				if s.hangUp {
 					return lines
@@ -216,13 +223,20 @@ func (s server) serve(conn net.Conn) (lines []string) {
 			if _, encrypted := conn.(*tls.Conn); s.starttls != nil && !encrypted {
 				tp.PrintfLine("250-fake\r\n250 STARTTLS")
 			} else {
-				tp.PrintfLine("250-fake\r\n250 AUTH PLAIN")
+				tp.PrintfLine("250-fake\r\n250 AUTH %s", cmp.Or(s.auth, "PLAIN"))
 			}
 		case "STARTTLS":
 			tp.PrintfLine("220 go on")
 			conn = tls.Server(conn, s.starttls)
 			tp = textproto.NewConn(conn)
 		case "AUTH":
+			if s.auth == "LOGIN" {
+				for _, prompt := range []string{"Username:", "Password:"} {
+					tp.PrintfLine("334 %s", base64.StdEncoding.EncodeToString([]byte(prompt)))
+					l, _ := tp.ReadLine()
+					lines = append(lines, l)
+				}
+			}
 			answer(cmd, "235 ok")
 		case "DATA":
 			_, refused := s.answers[cmd]
@@ -280,15 +294,18 @@ var hello = Message{To: "Bob <bob@example.com>", Subject: "Hello", Text: "Text\n
 func TestSMTP(t *testing.T) {
 	srvTLS, clientTLS := certificate(t)
 	for name, c := range map[string]struct {
-		server server
-		client *tls.Config
-		secure bool
+		server   server
+		client   *tls.Config
+		secure   bool
+		implicit *tls.Config
 	}{
-		"loopback": {},
-		"starttls": {server: server{starttls: srvTLS}, client: clientTLS, secure: true},
+		"loopback":   {},
+		"implicit":   {client: clientTLS, implicit: srvTLS},
+		"unverified": {server: server{starttls: srvTLS}, secure: true},
+		"starttls":   {server: server{starttls: srvTLS}, client: clientTLS, secure: true},
 	} {
-		port, got := listen(t, c.server, nil)
-		s := SMTP{Host: "127.0.0.1", Port: port, User: "ada", Password: "s3cret", From: from, tls: c.client}
+		port, got := listen(t, c.server, c.implicit)
+		s := SMTP{Host: "127.0.0.1", Port: port, User: "ada", Password: "s3cret", From: from, tls: c.client, implicit: c.implicit != nil}
 		if err := s.Send(t.Context(), hello); err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
@@ -304,11 +321,97 @@ func TestSMTP(t *testing.T) {
 			t.Errorf("%s: %q", name, lines)
 		}
 	}
+}
 
-	// A certificate that the client does not trust ends the send.
-	port, _ := listen(t, server{starttls: srvTLS}, nil)
-	if err := (SMTP{Host: "127.0.0.1", Port: port, From: from}).Send(t.Context(), hello); err == nil || Permanent(err) {
-		t.Errorf("an unknown certificate: %v", err)
+// TestCertificate: beyond loopback, a certificate has to verify, unless
+// Plaintext is set, and a login needs a good one even then.
+func TestCertificate(t *testing.T) {
+	srvTLS, clientTLS := certificate(t) // for example.com
+	old := srvTLS.Clone()
+	old.MaxVersion = tls.VersionTLS11
+	for name, c := range map[string]struct {
+		s    SMTP
+		srv  *tls.Config
+		want string
+	}{
+		"good":                   {SMTP{User: "ada", tls: clientTLS}, srvTLS, ""},
+		"another host":           {SMTP{Host: "example.org", tls: clientTLS}, srvTLS, "example.org"},
+		"unknown":                {SMTP{}, srvTLS, "unknown authority"},
+		"unknown, Plaintext":     {SMTP{Plaintext: true}, srvTLS, ""},
+		"unknown, with a login":  {SMTP{Plaintext: true, User: "ada"}, srvTLS, "does not verify"},
+		"good, Plaintext, login": {SMTP{Plaintext: true, User: "ada", tls: clientTLS}, srvTLS, ""},
+		"TLS 1.1":                {SMTP{tls: clientTLS}, old, "version"},
+	} {
+		c.s.From, c.s.Host, c.s.answer = from, cmp.Or(c.s.Host, "example.com"), time.Minute
+		port, _ := listen(t, server{starttls: c.srv}, nil)
+		client, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, to, _ := compose(from, hello, at)
+		ses := &session{SMTP: c.s, conn: client, limit: time.NewTimer(time.Minute)}
+		ses.configure()
+		err = ses.send(to, msg)
+		client.Close()
+		if (c.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestLoginOnly(t *testing.T) {
+	port, got := listen(t, server{auth: "LOGIN"}, nil)
+	if err := (SMTP{Host: "127.0.0.1", Port: port, User: "ada", Password: "s3cret", From: from}).Send(t.Context(), hello); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join(<-got, "\n")
+	b64 := base64.StdEncoding.EncodeToString
+	if !strings.Contains(lines, "AUTH LOGIN\n"+b64([]byte("ada"))+"\n"+b64([]byte("s3cret"))+"\n") {
+		t.Error(lines)
+	}
+}
+
+// TestAddresses: an address cannot leave the brackets of MAIL and RCPT, and
+// a From that is none sends nothing.
+func TestAddresses(t *testing.T) {
+	for _, to := range []string{`"eve@evil.example> ORCPT=rfc822;x"@company.example`, `"a b"@x.example`, `"a\"b"@x.example`, `a@[x>y]`} {
+		m := hello
+		m.To = to
+		if err := (SMTP{Host: "127.0.0.1", Port: 1, From: from}).Send(t.Context(), m); !Permanent(err) {
+			t.Errorf("%s: %v", to, err)
+		}
+	}
+	for _, a := range []string{"", "Board <a@b.ch>", "a@b.ch>\r\nRCPT TO:<eve@example.com", "board"} {
+		port, got := listen(t, server{}, nil)
+		err := SMTP{Host: "127.0.0.1", Port: port, From: netmail.Address{Address: a}}.Send(t.Context(), hello)
+		if err == nil || Permanent(err) || !strings.Contains(err.Error(), "From") || len(got) != 0 {
+			t.Errorf("From %q: %v", a, err)
+		}
+	}
+	m := hello
+	m.Subject = strings.Repeat("long ", 220)
+	if _, _, err := compose(from, m, at); err == nil {
+		t.Error("a line of 1100 bytes")
+	}
+}
+
+// TestUnconfirmed: a server that takes the mail and does not answer is
+// neither a refusal nor a server that is down.
+func TestUnconfirmed(t *testing.T) {
+	port, _ := listen(t, server{mute: true}, nil)
+	err := SMTP{Host: "127.0.0.1", Port: port, From: from, answer: 50 * time.Millisecond}.Send(t.Context(), hello)
+	if _, ok := errors.AsType[*Unconfirmed](err); !ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestLog(t *testing.T) {
+	var b strings.Builder
+	if err := (Log{slog.New(slog.NewTextHandler(&b, nil))}).Send(t.Context(), Message{To: "ada@example.com", Subject: "Sign in", Text: "https://example.com/in"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "ada@example.com") || !strings.Contains(b.String(), "https://example.com/in") {
+		t.Error(b.String())
 	}
 }
 
@@ -329,7 +432,9 @@ func TestPlaintext(t *testing.T) {
 		got := make(chan []string, 1)
 		go func() { got <- server{}.serve(srv) }()
 		msg, to, _ := compose(from, hello, at)
-		err := c.s.session(client, &tls.Config{}, to, msg)
+		ses := &session{SMTP: c.s, conn: client, limit: time.NewTimer(time.Minute)}
+		ses.configure()
+		err := ses.send(to, msg)
 		client.Close()
 		lines := strings.Join(<-got, "\n")
 		if (c.want == "") != (err == nil) || err != nil && (!strings.Contains(err.Error(), c.want) || Permanent(err) || strings.Contains(lines, "AUTH") || strings.Contains(lines, "MAIL")) {
@@ -354,6 +459,22 @@ func TestRefusals(t *testing.T) {
 		{"RCPT", "550 5.1.8 your domain is unknown", true, false},
 		{"RCPT", "554 5.7.1 relay access denied", true, false},
 		{"RCPT", "550 Relaying denied", true, false},
+		{"RCPT", "550 Domain example.com has exceeded the max emails per hour (100/100 (100%)) allowed. Message discarded.", true, false},
+		{"RCPT", "550 Daily sending quota exceeded", true, false},
+		{"RCPT", "550 5.1.90 You've reached your daily limit for message recipients", true, false},
+		{"RCPT", "550 JunkMail rejected - host [192.0.2.1] is in an RBL", true, false},
+		{"RCPT", "550 SMTP AUTH is required for message submission", true, false},
+		{"RCPT", "550 Sender verify failed", true, false},
+		{"RCPT", "553 sorry, sender address rejected: not found", true, false},
+		{"RCPT", "550 5.1.7 bad sender address", true, false},
+		{"RCPT", "550 User unknown", true, true},
+		{"RCPT", "550 Unrouteable address", true, true},
+		{"RCPT", "550 Requested action not taken: mailbox unavailable", true, true},
+		{"RCPT", "550 5.2.1 mailbox disabled", true, true},
+		{"RCPT", "501 malformed", true, true},
+		{"RCPT", "421 closing down", true, false},
+		{".", "554 5.2.252 SendAsDenied; not allowed to send as hello@example.com", true, false},
+		{".", "554 5.2.0 SendAsDeniedException", true, false},
 		{"RCPT", "550 5.4.5 daily limit exceeded", true, false},
 		{"DATA", "554 no", true, false},
 		{".", "552 5.3.4 too large", true, true},
@@ -367,6 +488,10 @@ func TestRefusals(t *testing.T) {
 		err := SMTP{Host: "127.0.0.1", Port: port, User: "ada", Password: "s3cret", From: from}.Send(t.Context(), hello)
 		if (err != nil) != c.fails || Permanent(err) != c.permanent || err != nil && !strings.Contains(err.Error(), c.answer[4:]) {
 			t.Errorf("%s %s: %v, permanent %v", c.cmd, c.answer, err, Permanent(err))
+		}
+		_, deferred := errors.AsType[*Deferred](err)
+		if want := c.fails && !c.permanent && c.cmd != "AUTH" && c.cmd != "MAIL" && c.answer[:3] != "421"; deferred != want {
+			t.Errorf("%s %s: deferred %v", c.cmd, c.answer, deferred)
 		}
 	}
 	port, _ := listen(t, server{hangUp: true}, nil)

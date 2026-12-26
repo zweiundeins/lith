@@ -6,7 +6,7 @@ Until 1.0, a minor release may change the API; its entry says what to change in 
 
 Nothing to change in an app.
 
-- `mail` and `mail/outbox`, new packages: a sender for SMTP with TLS that uses only the standard library, and a mail queue in the app's database. A command queues a mail in its own transaction (`outbox.Queue`), and the Outbox renders it just before it goes out, tries again for three days, keeps limits per hour, day and recipient, and records what became of each mail (`outbox.List`).
+- `mail` and `mail/outbox`, new packages: a sender for SMTP with TLS that uses only the standard library, and a mail queue in the app's database. A command queues a mail in its own transaction (`outbox.Queue`), and the Outbox renders it just before it goes out, tries again for three days, keeps limits per hour, day and recipient, and records what became of each mail (`outbox.List`). `Flush` sends what is due at once, for tests.
 
 ## v0.6.0 (2026-12-22)
 
