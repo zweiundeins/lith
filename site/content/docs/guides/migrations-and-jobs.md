@@ -185,6 +185,70 @@ for _, m := range waiting {
 
 A mail whose row the job could not delete goes out again on the next pass: the receiver may get it twice, and never zero times. Start every job from `main`, on a context that ends at shutdown, and wait for it before the writer closes. A job that nothing starts does nothing.
 
+The outbox above shows the pattern. For an app's mail, take the package that lith brings.
+
+## Sending mail
+
+[`lith/mail/outbox`](/docs/reference/mail-outbox) keeps the queue in a table of its own, `lith_mail`, and [`lith/mail`](/docs/reference/mail) speaks SMTP. A command queues the mail in the transaction of the change that causes it, so an invitation that was refused mails nobody, and a stored one is mailed even if the process stops a moment later:
+
+```go source=mail/outbox/example_test.go
+func (c Invite) Apply(tx *writer.Tx) error {
+	if _, err := tx.Exec(`INSERT INTO invites (board, email) VALUES (?, ?)`, c.Board, c.Email); err != nil {
+		return err
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = outbox.Queue(tx, outbox.Mail{To: c.Email, Kind: "invite", Data: data, Expires: time.Now().Add(72 * time.Hour)})
+	return err
+}
+```
+
+The row holds what the mail is about, not the finished mail. `Render` writes it just before it goes out, from one read snapshot, and returns `outbox.Skip` when it has lost its point:
+
+```go source=mail/outbox/example_test.go
+// render writes a mail as its row and the database stand now.
+func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message, error) {
+	var c Invite
+	if err := json.Unmarshal(m.Data, &c); err != nil {
+		return mail.Message{}, err
+	}
+	var name string
+	var open bool
+	err := q.QueryRowContext(ctx, `SELECT name, EXISTS (SELECT 1 FROM invites WHERE board = b.id AND email = ?) FROM boards b WHERE id = ?`,
+		c.Email, c.Board).Scan(&name, &open)
+	if err != nil {
+		return mail.Message{}, err
+	}
+	if !open {
+		return mail.Message{}, outbox.Skip("the invitation was withdrawn")
+	}
+	return mail.Message{To: m.To, Subject: "Join " + name, Text: "You are invited to the board " + name + "."}, nil
+}
+```
+
+```go source=mail/outbox/example_test.go
+box, err := outbox.New(db, w, outbox.Options{
+	Sender: mail.SMTP{Host: "smtp.example.com", Port: 587, User: "board", Password: password,
+		From: netmail.Address{Name: "Board", Address: "hello@example.com"}},
+	Render: render,
+	Limits: outbox.Limits{PerHour: 200, PerRecipientHour: 10},
+})
+if err != nil {
+	return err
+}
+return box.Run(ctx)
+```
+
+- **Failures.** A mail that fails is tried again after a minute, then after twice that, up to every two hours, for three days (`Options.GiveUp`). A recipient or a content that the server refuses with a 5xx is given up at once. A refused login is not, as the mail goes out once the password is right.
+- **Limits.** `Limits` hold mails back per hour, day and recipient, counted from the table, so a restart changes nothing. The last tenth is for `Urgent` mails: a sign-in link does not wait behind a newsletter. Give a mail that goes stale an `Expires`.
+- **Twice, never zero times.** After a crash between the server's answer and the commit that records it, the mail goes out again, under the same Message-ID.
+- **Secrets.** `Secret` wipes a sign-in link's data from its row once the mail is done. The WAL and a backup's replica keep it as long as they keep old pages, so the link itself has to run out. `mail.Log`, which prints mails instead of sending them, is for development.
+- **An operator's page.** `outbox.List` shows each mail's state and why it waits or failed. A view over it names `outbox.Topic`.
+
+Run one Outbox per database, start it from `main`, and wait for `Run` before the writer closes.
+
 ## Sweeps
 
 Every table that grows needs a rule for what it keeps, and a sweep that enforces it. The board's sweep forgets quiet tabs, old preferences and long-archived cards, with their event streams ([Event sourcing](/docs/guides/events#retention) has `forgetCards`):

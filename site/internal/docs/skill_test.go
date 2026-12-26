@@ -77,6 +77,7 @@ func TestSkill(t *testing.T) {
 			"A topic hierarchy":                      "/docs/guides/views#a-topic-hierarchy",
 			"Caching an aggregate against a version": "/docs/guides/reads#caching-an-aggregate-against-a-version",
 			"A background job":                       "/docs/guides/migrations-and-jobs#background-jobs",
+			"Sending mail":                           "/docs/guides/migrations-and-jobs#sending-mail",
 			"A bulk import":                          "/docs/guides/migrations-and-jobs#bulk-imports",
 			"Large updates and deletes":              "/docs/guides/migrations-and-jobs#large-updates-and-deletes",
 			"Work a transaction cannot hold":         "/docs/guides/migrations-and-jobs#work-a-transaction-cannot-hold",

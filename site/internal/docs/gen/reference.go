@@ -23,7 +23,7 @@ const refDir = Docs + "/reference"
 
 // Packages are the packages of the reference, by their directory under
 // the root, in the order of its navigation.
-var Packages = []string{"sqlite", "writer", "events", "events/eventstest", "live", "sse", "edge", "datastar", "tenant", "dbmetrics", "loadtest", "backup", "prom", "dbmetrics/prom", "minify"}
+var Packages = []string{"sqlite", "writer", "events", "events/eventstest", "live", "sse", "edge", "datastar", "tenant", "mail", "mail/outbox", "dbmetrics", "loadtest", "backup", "prom", "dbmetrics/prom", "minify"}
 
 // Meta is what a generated page shows in search results and shares: the
 // head's title and its meta description.
@@ -41,6 +41,8 @@ var PackageMeta = map[string]Meta{
 	"edge":              {"lith/edge: sessions, CSRF, compression, static files", "Reference for lith/edge: sessions, CSRF checks, a CSP with a nonce, client addresses, rate limits, compression and precompressed static files."},
 	"datastar":          {"lith/datastar: Datastar, plain and with Rocket", "Reference for lith/datastar: the plain Datastar release, which the template serves, and Starbase's patched build with Rocket, each with its integrity hash."},
 	"tenant":            {"lith/tenant: one open SQLite database per account", "Reference for lith/tenant: a pool that keeps one open value per key, usually a SQLite database per account, refcounted and closed at a soft cap."},
+	"mail":              {"lith/mail: one mail over SMTP, with TLS", "Reference for lith/mail: write a mail with text, HTML, images and attachments, and send it over SMTP with TLS, using only the standard library."},
+	"mail/outbox":       {"lith/mail/outbox: a durable mail queue on SQLite", "Reference for lith/mail/outbox: queue mails in the command that causes them, then send them with retries, limits and a recorded state for each mail."},
 	"dbmetrics":         {"lith/dbmetrics: statement timings and slow queries", "Reference for lith/dbmetrics: wrap a database/sql driver to time every query and exec, and log the slow ones with their SQL but never their arguments."},
 	"loadtest":          {"lith/loadtest: an app's views and commands under load", "Reference for lith/loadtest: measure an app's views and commands in process, with a writer, a live hub, and streams that need no network."},
 	"backup":            {"lith/backup: Litestream replication to S3", "Reference for lith/backup: replicate SQLite databases to S3-compatible storage with Litestream, embedded in the process, in a module of its own."},

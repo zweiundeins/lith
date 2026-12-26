@@ -138,6 +138,8 @@ has the numbers measured in Go in `benchmarks/RESULTS.md`.
 | `prom` | Prometheus collector for `writer.Stats`, `live.Hub.Stats`, the stream budget and the event store's and runner's stats: `<ns>_writer_*`, `<ns>_live_*`, `<ns>_sse_budget_*`, `<ns>_events_*` (nested module) |
 | `minify` | `minify.Bytes` for `edge.Minify`: JavaScript minified with esbuild and CSS with tdewolff/minify before `edge.Static` hashes and precompresses them (nested module) |
 | `tenant` | one database file per account: refcounted pool with LRU eviction; https://lith.zweiundeins.gmbh/docs/guides/tenants has a shared database beside them |
+| `mail` | one mail over SMTP (`SMTP`, `Log` for development, `SenderFunc`), standard library only; `Permanent` tells a refused mail from a failure worth a retry |
+| `mail/outbox` | a durable mail queue in table `lith_mail`: `Queue` in a command, `Render` from a read snapshot or `Skip`, retries, `Limits`, `Pending` and `SetData` to add to a waiting mail, `Forget`, `List` and `Topic` for an operator's page, `Stats` |
 | `dbmetrics` | query timing and slow-query log |
 | `loadtest` | writer and render loop under load, in process |
 
@@ -147,7 +149,7 @@ has the numbers measured in Go in `benchmarks/RESULTS.md`.
   keep refusals, in-process listeners, query code shared by reads and
   commands, a view with topics, tab state and preferences, refreshing a
   page after a deploy, a per-tab view
-  that navigates, caching an aggregate against a version, a background job, a bulk import, work a
+  that navigates, caching an aggregate against a version, a background job, sending mail, a bulk import, work a
   transaction cannot hold, an event-sourced command, projections of events
   and their rebuilds, backups, monitoring on a shared host, a new project.
 - `references/performance.md`: measured numbers, the knobs they set, how to

@@ -33,6 +33,8 @@ HTML with templ, and each app keeps its own pages and domain model.
 | [`edge`](edge) | sessions, CSRF, client IP, CSP with a nonce, compression, precompressed static files, rate limiters, health checks |
 | [`datastar`](datastar) | two builds of Datastar, each with its version and its integrity hash: the plain upstream release, which the template serves (`PlainJS`), and Starbase's patched build with Rocket, for pages with Starbase components (`JS`); a program embeds only the one it calls for |
 | [`tenant`](tenant) | one open database per account, refcounted, evicted at a soft cap |
+| [`mail`](mail) | one mail over SMTP with TLS, from the standard library alone: text, HTML, inline images, attachments, one-click unsubscribe |
+| [`mail/outbox`](mail/outbox) | a durable mail queue on the writer: a mail commits with the change that causes it, then goes out with retries, limits per hour, day and recipient, and a state for every mail |
 | [`dbmetrics`](dbmetrics) | statement timing and a slow-query log through a wrapping driver |
 | [`loadtest`](loadtest) | the writer and the render loop under load, in process, without HTTP |
 | [`backup`](backup) | Litestream to S3: restore if missing, attach, snapshots, daily verify (its own module) |

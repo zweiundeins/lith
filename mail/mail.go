@@ -1,0 +1,96 @@
+// Package mail writes a mail and sends it over SMTP. It uses only the
+// standard library, keeps no queue and never retries: lith/mail/outbox does
+// both, with this package as its sender.
+//
+//	s := mail.SMTP{Host: "smtp.example.com", Port: 587, User: "app", Password: pw,
+//		From: netmail.Address{Name: "Guestbook", Address: "hello@example.com"}}
+//	err := s.Send(ctx, mail.Message{To: "ada@example.com", Subject: "Welcome", Text: "Hello Ada"})
+package mail
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+)
+
+// Message is one mail, ready to send. Send refuses a line break in any
+// field that becomes a header.
+type Message struct {
+	// ID is the local part of the Message-ID, random if empty. A mail sent
+	// again under the same ID can be recognised as a repeat.
+	ID      string
+	To      string
+	Subject string
+	// Text is the text part, lines separated by \n. Write it for itself:
+	// it is what a client without HTML shows.
+	Text    string
+	HTML    string // "" for a mail of text only
+	ReplyTo string
+	// Unsubscribe is an https URL for the List-Unsubscribe header, "" for
+	// none. With UnsubscribePost, mail providers may POST to it to opt the
+	// recipient out in one click (RFC 8058): set it only when the URL
+	// handles that POST. Providers offer the click only if the relay's DKIM
+	// signature covers both List-Unsubscribe headers.
+	Unsubscribe     string
+	UnsubscribePost bool
+	Inlines         []Inline // images the HTML shows by cid:
+	Files           []File
+}
+
+// Inline is an image that travels in the mail, so it shows without the
+// client loading anything.
+type Inline struct {
+	CID  string // without the angle brackets
+	Type string // "image/png"
+	Data []byte
+}
+
+// File is an attachment.
+type File struct {
+	Name string // the file name the client shows
+	Type string // "application/pdf"
+	Data []byte
+}
+
+// A Sender delivers a message. It returns a Refused for a mail that no
+// retry would deliver.
+type Sender interface {
+	Send(ctx context.Context, m Message) error
+}
+
+// SenderFunc is a function as a Sender. For SMTP settings that change at
+// run time, read them and build the SMTP in it.
+type SenderFunc func(ctx context.Context, m Message) error
+
+// Send calls f.
+func (f SenderFunc) Send(ctx context.Context, m Message) error { return f(ctx, m) }
+
+// Refused wraps the error of a mail that no retry would deliver: the server
+// refused its recipient or its content with a 5xx, or Send could not write
+// it. A refused login or sender address is no Refused, as the mail goes out
+// once the settings are right.
+type Refused struct{ Err error }
+
+func (r *Refused) Error() string { return r.Err.Error() }
+
+func (r *Refused) Unwrap() error { return r.Err }
+
+// Permanent reports whether err is or wraps a Refused.
+func Permanent(err error) bool {
+	_, ok := errors.AsType[*Refused](err)
+	return ok
+}
+
+// Log writes each mail to the log instead of sending it, its text and the
+// links in it included: for development only.
+type Log struct{ Log *slog.Logger } // slog.Default() if nil
+
+// Send logs m.
+func (l Log) Send(ctx context.Context, m Message) error {
+	log := l.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.InfoContext(ctx, "mail", "to", m.To, "subject", m.Subject, "text", m.Text)
+	return nil
+}

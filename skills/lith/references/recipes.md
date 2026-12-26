@@ -1228,6 +1228,60 @@ for range t.C {
 Start every job from `main` on the app context, and sweep every table that
 grows. A job that nobody starts is the same as no job.
 
+## Sending mail
+
+Queue it in the command whose change causes it, with `lith/mail/outbox`; never
+call a mail server from a command or a handler.
+
+```go
+func (c Invite) Apply(tx *writer.Tx) error {
+	if _, err := tx.Exec(`INSERT INTO invites (board, email) VALUES (?, ?)`, c.Board, c.Email); err != nil {
+		return err
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = outbox.Queue(tx, outbox.Mail{To: c.Email, Kind: "invite", Data: data, Expires: time.Now().Add(72 * time.Hour)})
+	return err
+}
+```
+
+`Render` writes the mail later, from the state of then: `Data` holds ids, not
+finished text, and a mail that lost its point returns `outbox.Skip(reason)`.
+
+```go
+// render writes a mail as its row and the database stand now.
+func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message, error) {
+	var c Invite
+	if err := json.Unmarshal(m.Data, &c); err != nil {
+		return mail.Message{}, err
+	}
+	var name string
+	var open bool
+	err := q.QueryRowContext(ctx, `SELECT name, EXISTS (SELECT 1 FROM invites WHERE board = b.id AND email = ?) FROM boards b WHERE id = ?`,
+		c.Email, c.Board).Scan(&name, &open)
+	if err != nil {
+		return mail.Message{}, err
+	}
+	if !open {
+		return mail.Message{}, outbox.Skip("the invitation was withdrawn")
+	}
+	return mail.Message{To: m.To, Subject: "Join " + name, Text: "You are invited to the board " + name + "."}, nil
+}
+```
+
+- Start `box.Run(ctx)` from `main`, one per database, and wait for it before
+  `w.Close()`.
+- A mail can go out twice after a crash (the same Message-ID); never put
+  anything in it that must happen once.
+- `Urgent` for a person who waits (the sign-in), `Secret` for a row with a
+  link that signs in, `Expires` for both. `Secret` wipes the row, not the WAL
+  or the replica, so the link itself must run out.
+- `outbox.Forget(tx, key, email)` belongs in the command that deletes an
+  account.
+- `mail.Log` prints the mails, sign-in links included: development only.
+
 ## A bulk import
 
 Split it into commands of a few thousand rows, so other commands get their
