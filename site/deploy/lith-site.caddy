@@ -14,13 +14,16 @@ lith.zweiundeins.gmbh {
 			roll_keep_for 720h
 		}
 		# A tab id lets whoever has it pace or end that tab's stream: the
-		# log keeps a hash of it.
+		# log keeps a hash of it. Page-Path, the page's address with its
+		# query, can hold more than the log should keep.
 		format filter {
 			wrap json
 			fields {
 				request>uri query {
 					hash tab
 				}
+				request>headers>Tab-Id delete
+				request>headers>Page-Path delete
 			}
 		}
 	}

@@ -7,6 +7,7 @@ Until 1.0, a minor release may change the API; its entry says what to change in 
 To change in an app made from the template:
 
 - Take the signals of your inputs and textareas (`_name: '', _message: ''`) out of the page's `data-signals`: `data-bind` makes them from the fields. Declared there, they overwrite what someone typed before Datastar ran, which happens on a slow link. Where the page keeps `_dirty`, start it from the fields, as the template's `typedEarly` does.
+- Add `request>headers>Tab-Id delete` and `request>headers>Page-Path delete` to the `fields` of the log filter in the app's Caddy block: the access log hashed the tab id in the address but kept it in a header. If an address of yours holds a secret, such as a sign-in link's token, filter `request>uri` and `request>headers>Referer` too, and the path in the app's own log.
 
 And:
 
