@@ -835,6 +835,22 @@ func TestScanAllocatesNoNumbers(t *testing.T) {
 	}
 }
 
+// An empty BLOB scans as an empty slice and NULL as nil, so that a value
+// read and written back does not turn into NULL.
+func TestEmptyBlobIsNotNull(t *testing.T) {
+	d := open(t, Options{})
+	for name, db := range map[string]*sql.DB{"R": d.R, "W": d.W} {
+		null := []byte("x")
+		var empty []byte
+		if err := db.QueryRow("SELECT x'', NULL").Scan(&empty, &null); err != nil {
+			t.Fatal(err)
+		}
+		if empty == nil || len(empty) != 0 || null != nil {
+			t.Errorf("%s: x'' scans as %#v, NULL as %#v", name, empty, null)
+		}
+	}
+}
+
 // Many goroutines read through a small pool with a small cache, nested,
 // with rows in flight, some until their context ends, while the write
 // connection commits.
