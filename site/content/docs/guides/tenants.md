@@ -31,16 +31,16 @@ func (a *Account) Close() error { return errors.Join(a.W.Close(), a.DB.Close()) 
 `tenant.New(maxOpen, open)` returns a pool of values keyed by string. The opener runs outside the pool's lock, once per key: everyone else who needs that key waits for it, so a slow open, such as a restore from a replica, holds up only its own account, and an account never opens twice.
 
 ```go source=site/internal/docs/example/tenants/tenants.go
-func Open(dir string, maxOpen int, hub *live.Hub, log *slog.Logger) *Accounts {
+func Open(dir string, maxOpen int, hub *live.Hub, relay *Relay, log *slog.Logger) *Accounts {
 	a := &Accounts{dir: dir}
 	a.pool = tenant.New(maxOpen, func(ctx context.Context, key string) (*Account, error) {
-		return open(ctx, a.path(key), key, hub)
+		return open(ctx, a.path(key), key, hub, relay)
 	}, tenant.WithLogger(log))
 	return a
 }
 ```
 
-The opener opens the file with small settings, since many are open at once, and starts the account's writer. Its commits mark the hub's views under topics that carry the account, so a commit of one account marks no view of another:
+The opener opens the file with small settings, since many are open at once, and starts the account's writer. Its commits mark the hub's views under topics that carry the account, so a commit of one account marks no view of another. `relay` is for an app with a [shared database](#a-shared-database-beside-the-accounts), and nil for one without:
 
 ```go source=site/internal/docs/example/tenants/tenants.go
 db, err := sqlite.Open(ctx, path, sqlite.Options{
@@ -58,6 +58,7 @@ w, err := writer.New(db, writer.Options{OnCommit: func(topics []string) {
 		scoped[i] = Topic(key, t)
 	}
 	hub.Changed(scoped)
+	relay.Committed(key, topics)
 }})
 if err != nil {
 	return nil, errors.Join(err, db.Close())
@@ -122,25 +123,26 @@ An app whose accounts share sign-in, a directory or plans keeps that data in a s
 
 ### One hub and scoped topics
 
-One hub serves both kinds of database. Its `Read` is the shared database, and every writer reports its commits to it and to the relay job ([below](#one-database-per-command)):
+One hub serves both kinds of database. Its `Read` is the shared database, and every writer reports its commits to it and to the relay job ([below](#one-database-per-command)). `App` in the same package holds the two kinds of database, the hub and the relay:
 
-```go
-hub := live.New(live.Options{Read: shared.R})
-w, err := writer.New(shared, writer.Options{OnCommit: func(topics []string) {
+```go source=site/internal/docs/example/tenants/shared.go
+relay := NewRelay(log)
+hub := live.New(live.Options{Read: shared.R, Log: log})
+w, err := writer.New(shared, writer.Options{Log: log, OnCommit: func(topics []string) {
 	hub.Changed(topics)
-	relay.Committed("shared", topics) // wakes the relay job
+	relay.Committed(Shared, topics) // wakes the relay job
 }})
 if err != nil {
-	return err
+	return nil, errors.Join(err, shared.Close())
 }
-accounts := Open(dir, 128, hub, log)
+accounts := Open(accountsDir, 128, hub, relay, log)
 ```
 
-The shared database's commands touch topics that carry the account, `Topic(key, "plan")`, and the account's opener adds the account to the topics of its own commits, as [above](#the-pool); there it also calls `relay.Committed(key, topics)`. Row ids of an account's tables repeat in the next account, so a topic, a view key or a URL with such an id carries the account's key too. An id that the shared database assigned is unique in the whole app, and a topic made of such ids can go to the hub unscoped from every writer.
+The shared database's commands touch topics that carry the account, `Topic(key, "plan")`, and the account's opener adds the account to the topics of its own commits, as [above](#the-pool). Row ids of an account's tables repeat in the next account, so a topic, a view key or a URL with such an id carries the account's key too. An id that the shared database assigned is unique in the whole app, and a topic made of such ids can go to the hub unscoped from every writer.
 
 A view of both databases lists the topics of both writers. Its render's transaction reads the shared database, and `accounts.View`, which calls `db.View(ctx, fn)` on the account's database, opens a second one there, since the render's transaction reads another file:
 
-```go
+```go source=site/internal/docs/example/tenants/shared.go
 func PlanView(accounts *Accounts, key string) live.View {
 	return live.View{
 		Key:    Topic(key, "plan"),
@@ -157,11 +159,13 @@ func PlanView(accounts *Accounts, key string) live.View {
 			if err != nil {
 				return nil, err
 			}
-			return sse.PatchElements(fmt.Appendf(nil, `<p id="plan">%s: %d boards</p>`, plan, boards)), nil
+			return sse.PatchElements(fmt.Appendf(nil, `<p id="plan">%s: %d boards</p>`, html.EscapeString(plan), boards)), nil
 		},
 	}
 }
 ```
+
+Escape what a person can choose before it goes into HTML, as `html.EscapeString` does here and templ does by itself: Datastar would run a `data-init` that came in with a name.
 
 The two transactions are two snapshots, and a commit can land between them. It marks the view again, and the next tick renders both parts afresh.
 
@@ -171,7 +175,7 @@ A command writes one database, and the handler picks its writer. A value the han
 
 Where an action has a part in the other database, the command leaves a relay row in its own transaction, and a job carries the follow-up over. Both kinds of database have the same two tables:
 
-```sql
+```sql source=site/internal/docs/example/tenants/migrations/002_relay.sql
 CREATE TABLE relay (
     id      INTEGER PRIMARY KEY, -- grows with time
     target  TEXT NOT NULL,       -- an account's key, or 'shared'
@@ -190,15 +194,17 @@ CREATE TABLE relay_done (
 
 Here the shared database counts each account's boards:
 
-```go
+```go source=site/internal/docs/example/tenants/relay.go
 type CreateBoard struct{ Account, Name string }
 
+func (c CreateBoard) Validate() error { return board.CreateBoard{Name: c.Name}.Validate() }
+
 func (c CreateBoard) Apply(tx *writer.Tx) error {
-	if _, err := tx.Exec(`INSERT INTO boards (name) VALUES (?)`, c.Name); err != nil {
+	if _, err := (board.CreateBoard{Name: c.Name}).Insert(tx); err != nil {
 		return err
 	}
 	tx.Touch("boards")
-	return Queue(tx, "shared", "board-created", BoardCreated{Account: c.Account})
+	return Queue(tx, Shared, "board-created", BoardCreated{Account: c.Account})
 }
 
 // BoardCreated runs in the shared database.
@@ -228,7 +234,7 @@ func Queue(tx *writer.Tx, target, name string, cmd writer.Command) error {
 
 The id comes from the clock, so a database restored to an earlier state does not assign an id that a target has already recorded. `Deliver` runs the follow-up on the target's writer. It records the row in `relay_done` in the same transaction, so a second delivery changes nothing, and a follow-up that refuses counts as delivered:
 
-```go
+```go source=site/internal/docs/example/tenants/relay.go
 // Deliver runs a follow-up in its target, once per source and row.
 type Deliver struct {
 	Source string
@@ -252,24 +258,24 @@ func (d Deliver) Apply(tx *writer.Tx) error {
 }
 ```
 
-The relay job reads a database's unsent rows by id, finds each follow-up by its name, sends it to the target with `Do` in a `Deliver`, then marks the row sent with a command in the source:
+The relay job reads a database's unsent rows by id, finds each follow-up by its name, sends it to the target with `Do` in a `Deliver`, then marks the row sent with a command in the source (`relay.go`):
 
 - After a row fails, the later rows for the same target wait for the next pass, so a target gets a source's rows in order.
 - `OnCommit` wakes the job when the topics hold `relay`. The job also reads every database when the process starts and once an hour, which finds the rows of a commit whose wake-up a crash lost.
-- A delivery opens an account that is closed. A row for an erased account, whose `Do` returns `ErrErased`, counts as sent. That needs the denials in place before the job runs its first pass, so the start erases every recorded key first ([Erasing an account](#erasing-an-account)).
+- A delivery opens an account that is closed. A row for an erased account, whose `Do` returns `ErrErased`, counts as sent. That needs the denials in place before the job runs its first pass, so the start erases every recorded account first ([Erasing an account](#erasing-an-account)).
 - An account that was closed for months may still hold rows an older version wrote, so a follow-up keeps its name and its JSON fields.
 - A sweep deletes sent rows after the backups' retention window, and rows of `relay_done` later than that. After a restore of one database, the others mark the rows they sent it since that point as unsent, and the job delivers them again.
 
 ### Op rows in each database
 
-`Act` and `Once` write in the transaction of their command, so the tab's row and `lith_ops` exist in each database ([Op ids and retries](/docs/guides/commands#op-ids-and-retries)). The handler sends the same wrapped command to either writer:
+`Act` and `Once` write in the transaction of their command, so the tab's row and `lith_ops` exist in each database ([Op ids and retries](/docs/guides/commands#op-ids-and-retries)). The handler sends the same wrapped command to either writer, `Do` with an account's key or `Shared`:
 
-```go
-cmd := writer.Once(sid+":"+a.Op, a)
-if key == "" {
-	return w.Do(ctx, cmd)
+```go source=site/internal/docs/example/tenants/shared.go
+// Act runs a page's action once in the database its command writes.
+func (a *App) Act(ctx context.Context, name string, act board.Act) error {
+	cmd := writer.Once(act.Session+":"+act.Op, act)
+	return a.Do(ctx, name, cmd)
 }
-return accounts.Do(ctx, key, cmd)
 ```
 
 The tab's view reads the tab's row in the shared database and in the account the page shows, and lists both topics, `TabTopic(tab)` and `Topic(key, TabTopic(tab))`. When both rows hold an op of the same key, the larger op id is the newer. The hourly sweep runs `PruneOnce` and deletes old tab rows in every database.
@@ -299,7 +305,40 @@ func (a *Accounts) Erase(ctx context.Context, key string) error {
 }
 ```
 
-A denial ends with the process. After a restart, an old link, a late relay row or a job would open the account again, as an empty database. So record the key in the shared database before calling `Erase`, and when the app starts, call `Erase` for every recorded key before any job and before the server listens. That also finishes an erasure that a crash cut off.
+A denial ends with the process. After a restart, an old link, a late relay row or a job would open the account again, as an empty database. So record the key in the shared database before calling `Erase`:
+
+```go source=site/internal/docs/example/tenants/shared.go
+// Erase erases an account for good. The shared database records it first,
+// so that Start finishes what a crash cuts off and no later process opens
+// the account again.
+func (a *App) Erase(ctx context.Context, key string) error {
+	if err := a.W.Do(ctx, RecordErasure{Account: key, At: time.Now()}); err != nil {
+		return err
+	}
+	return a.Accounts.Erase(ctx, key)
+}
+```
+
+When the app starts, call `Erase` for every recorded key before any job and before the server listens. That also finishes an erasure that a crash cut off:
+
+```go source=site/internal/docs/example/tenants/shared.go
+// eraseRecorded erases every recorded account again: the denials ended
+// with the last process, and a crash may have left files.
+func (a *App) eraseRecorded(ctx context.Context) error {
+	keys, err := a.keys(ctx, `SELECT key FROM erased`)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := a.Accounts.Erase(ctx, key); err != nil {
+			return fmt.Errorf("tenants: erasing %s again: %w", key, err)
+		}
+	}
+	return nil
+}
+```
+
+A recorded key stays closed for good, so a new account never takes the key of an erased one.
 
 A restore runs the same way: `Deny`, `Evict`, put the restored file in place, then `Allow(key)` lifts the denial. Pins held on an evicted value go stale: releasing them does nothing. An account replicated with Litestream also has its replica purged and its Litestream directory removed ([Backups](/docs/guides/backups#erasing-an-account)).
 
@@ -320,7 +359,7 @@ The memory of an open database is mostly its connections, and a process with hun
 - With a hub per database, each worker holds a read connection for the hub's life by default. `live.Options.ReleaseAfter` gives them back once the hub has rendered nothing for that long, and its next tick with work takes only the ones it renders with: `Readers: 2` then is plenty for a hub with one worker, since at rest it holds none. The pool closes a connection it gets back only with `ReaderIdleTime` set or `IdleReaders` negative; otherwise it stays open idle. When the pool has none to give, the hub logs one warning for the whole wait, and the frames, the notices that wait for them and a new stream's first frames come with the first connection that frees.
 - `live.Options.Hibernate` gives an idle stream's encoder back. A stream asleep holds 32 KiB, and with a budget's `Refuse` the smallest window its frame needs. `HibernateFirst`, such as 200 ms, makes a stream's first rest shorter, so that the streams of a deploy, which all reconnect at once, hand their encoders on to each other instead of each holding one ([The first rest](/docs/performance/hibernation#the-first-rest)).
 - Hubs are not linked: one that gets no `SSE.Budget` makes its own, half the memory limit each, and its own `SSE.Compress` semaphore. Share one `sse.Budget` and one semaphore between them, with `Options.SSE`, so the process's streams stay within one limit and one cap on compression.
-- An account attached to `lith/backup` holds Litestream's state while it is attached. Litestream v0.5.18, which the module requires since `backup/v0.3.3`, keeps the encoder of the last file it wrote for each attached database, about 155 KiB of Go heap, until a fix upstream: about 10 MiB at 64 attached accounts, 78 MiB at 512.
+- An account attached to `lith/backup` holds Litestream's state while it is attached. Litestream v0.5.21, which the module requires, keeps the encoder of the last file it wrote for each attached database, about 155 KiB of Go heap, until a fix upstream: about 10 MiB at 64 attached accounts, 78 MiB at 512.
 - Litestream checks every attached account once a second, also one without writes. `Config.MonitorInterval` makes that rarer, for a later copy of each commit ([Check interval of attached databases](/docs/guides/backups#check-interval-of-attached-databases)).
 - An attached account closes in the order of a stop ([Backups](/docs/guides/backups#replication-with-litestream)): its writer, then its reads, so that no read transaction is open, then detach, then the database, without a checkpoint of its own. Detach starts the WAL over, so the next open reads nothing from it. An account closed with its WAL's frames, by `backup/v0.3.3` or with a read still open, reads those pages from the WAL into its connections' page caches at the next open instead of through the mapping, up to `CacheKiB` each: 128 accounts of 11 MB, each closed with 717 frames, held 970 MiB more off the Go heap in their two readers. A `PRAGMA wal_checkpoint(TRUNCATE)` before the close saves next to no memory now that the write connection maps the file, and the next attach uploads the whole database again.
 

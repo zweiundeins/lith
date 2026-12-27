@@ -25,7 +25,7 @@ func TestAccounts(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hub.Run(ctx)
-	accts := tenants.Open(dir, 1, hub, nil)
+	accts := tenants.Open(dir, 1, hub, nil, nil)
 	defer accts.Close()
 
 	for _, key := range []string{"acme", "globex"} {
@@ -66,7 +66,7 @@ func TestErasedAfterARestart(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	hub := live.New(live.Options{})
 	seed := writer.OnceResult("seed", board.CreateBoard{Name: "Acme"})
-	accts := tenants.Open(dir, 4, hub, nil)
+	accts := tenants.Open(dir, 4, hub, nil, nil)
 	if err := accts.Do(ctx, "acme", seed); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestErasedAfterARestart(t *testing.T) {
 	if err := accts.Close(); err != nil {
 		t.Fatal(err)
 	}
-	accts = tenants.Open(dir, 4, hub, nil)
+	accts = tenants.Open(dir, 4, hub, nil, nil)
 	defer accts.Close()
 	if err := accts.Erase(ctx, "acme"); err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestCountView(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hub.Run(ctx)
-	accts := tenants.Open(t.TempDir(), 4, hub, nil)
+	accts := tenants.Open(t.TempDir(), 4, hub, nil, nil)
 	defer accts.Close()
 	if err := accts.Do(ctx, "acme", writer.OnceResult("seed", board.CreateBoard{Name: "Acme"})); err != nil {
 		t.Fatal(err)

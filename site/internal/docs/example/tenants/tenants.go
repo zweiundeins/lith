@@ -44,11 +44,12 @@ var ErrErased = errors.New("tenants: the account was erased")
 
 // Open returns the accounts kept under dir, as dir/<key>.db, with at most
 // maxOpen of them open while idle. Each account's commits mark the hub's
-// views dirty under topics that start with the account (Topic).
-func Open(dir string, maxOpen int, hub *live.Hub, log *slog.Logger) *Accounts {
+// views dirty under topics that start with the account (Topic), and wake
+// relay, nil for an app without a shared database.
+func Open(dir string, maxOpen int, hub *live.Hub, relay *Relay, log *slog.Logger) *Accounts {
 	a := &Accounts{dir: dir}
 	a.pool = tenant.New(maxOpen, func(ctx context.Context, key string) (*Account, error) {
-		return open(ctx, a.path(key), key, hub)
+		return open(ctx, a.path(key), key, hub, relay)
 	}, tenant.WithLogger(log))
 	return a
 }
@@ -56,7 +57,7 @@ func Open(dir string, maxOpen int, hub *live.Hub, log *slog.Logger) *Accounts {
 // open opens an account's database and starts its writer. ctx carries the
 // values of the request that needed the account, not its cancellation: a
 // request that gives up does not abort the open halfway.
-func open(ctx context.Context, path, key string, hub *live.Hub) (*Account, error) {
+func open(ctx context.Context, path, key string, hub *live.Hub, relay *Relay) (*Account, error) {
 	db, err := sqlite.Open(ctx, path, sqlite.Options{
 		Migrations: migrations.FS,
 		Readers:    2,    // few readers: an account's renders and GETs are few at a time
@@ -72,6 +73,7 @@ func open(ctx context.Context, path, key string, hub *live.Hub) (*Account, error
 			scoped[i] = Topic(key, t)
 		}
 		hub.Changed(scoped)
+		relay.Committed(key, topics)
 	}})
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
@@ -145,7 +147,7 @@ func (a *Accounts) CountView(key string, id int64) live.View {
 // Erase deletes an account's data for good: Deny refuses every later
 // open, Evict closes the database now, and the files go. The denial ends
 // with the process, so the app records the key before, and calls Erase again
-// for every key it recorded when it starts.
+// for every key it recorded when it starts (App.Erase, Start).
 func (a *Accounts) Erase(ctx context.Context, key string) error {
 	if !validKey(key) {
 		return fmt.Errorf("tenants: %q is not an account", key)
