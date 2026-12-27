@@ -60,6 +60,35 @@ func TestAccounts(t *testing.T) {
 	}
 }
 
+// TestErasedAfterARestart: a late row for an erased account would make an
+// empty database for it, unless the new process erases the key again.
+func TestErasedAfterARestart(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	hub := live.New(live.Options{})
+	seed := writer.OnceResult("seed", board.CreateBoard{Name: "Acme"})
+	accts := tenants.Open(dir, 4, hub, nil)
+	if err := accts.Do(ctx, "acme", seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := accts.Erase(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if err := accts.Close(); err != nil {
+		t.Fatal(err)
+	}
+	accts = tenants.Open(dir, 4, hub, nil)
+	defer accts.Close()
+	if err := accts.Erase(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if err := accts.Do(ctx, "acme", seed); !errors.Is(err, tenants.ErrErased) {
+		t.Errorf("an erased account after a restart: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "acme.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("acme's file after a restart: %v", err)
+	}
+}
+
 // TestCountView renders an account's view on a hub that has no read pool:
 // the render reads from the account's own file.
 func TestCountView(t *testing.T) {

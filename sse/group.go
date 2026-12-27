@@ -51,8 +51,9 @@ type group struct {
 	tier   tier
 	booked int64  // held of the budget
 	seen   int64  // Budget.starved when it picked its tier
+	freed  int64  // Budget.freed then
 	epoch  uint64 // counts the encoders; a stream is in step with one of them
-	frame  int    // the largest part, in bytes of events
+	frame  int    // the largest part that some window holds, in bytes of events
 	buf    bytes.Buffer
 	log    []part // the newest logSize parts
 	seq    uint64 // of the newest part
@@ -146,7 +147,9 @@ func (s *Stream) sendParts(own []byte, parts []part) error {
 	}
 	for _, p := range parts {
 		s.in += int64(p.events)
-		s.frame = max(s.frame, p.events)
+		if p.events > s.frame && s.opt.Budget.fits(s.opt, p.events) {
+			s.frame = p.events
+		}
 		chunks = append(chunks, p.bytes)
 	}
 	s.open, s.late, s.seq = true, false, parts[len(parts)-1].seq
@@ -335,10 +338,13 @@ func (g *group) add(s *Stream, start bool, n uint64, src []byte) (ok bool, err e
 // a smaller one, and leaves no encoder when the budget has no room.
 func (g *group) fit(s *Stream, start bool, n int) (bool, error) {
 	k := zstdKey{g.opt.ZstdLevel, g.opt.ZstdWindow, g.opt.ZstdLowMemory}
-	grew := n > g.frame
-	g.frame = max(g.frame, n)
+	grew := n > g.frame && g.opt.Budget.fits(g.opt, n)
+	if grew {
+		g.frame = n
+	}
 	if b := g.opt.Budget; b != nil {
-		if start || grew && !g.tier.holds(n) || b.starved.Load() != g.seen {
+		if start || grew && !g.tier.holds(n) || b.starved.Load() != g.seen ||
+			!g.tier.holds(g.frame) && b.freed.Load() != g.freed {
 			t, ok := b.group(g, start, s.tier.heap)
 			if !ok {
 				g.close()

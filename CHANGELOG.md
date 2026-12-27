@@ -23,6 +23,8 @@ And:
 - `backup`: `RestoreIfMissing` and `Restore` fail when the replica holds WAL segments but no full image. They took it for a new database, and the app started empty.
 - `backup`: `RestoreAt` fails for a moment around which the server's clock was set back, instead of returning an older state.
 - `backup`: a restart right after the first sync goes on with its history on a storage provider that lists new objects late, instead of starting over from a full image.
+- `sse`: the encoder that streams share keeps its window when the budget is full, instead of falling to the smallest or closing, takes a larger one once room frees up, and keeps the window its other frames need after one frame larger than any window.
+- The guide on one database per account says to record an erasure and to call `Erase` again for the recorded keys at every start: a denial ends with the process, and a late relay row could bring an erased account back as an empty database. Check your app if it follows that recipe.
 - `writer`: `Tx.SchemaGen` changes with each `Exclusive`. `mail/outbox` and `events` make their tables again after one that dropped them.
 
 ## v0.6.1 (2026-12-26)

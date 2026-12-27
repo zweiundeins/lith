@@ -918,3 +918,78 @@ func TestGroupHibernateEndsTheFrame(t *testing.T) {
 		t.Errorf("the body of a stream at rest: %v", err)
 	}
 }
+
+// A group in a full budget, whose frame outgrows its window, keeps that
+// window: a smaller one, or an encoder for each stream, would cost more.
+func TestGroupKeepsItsWindowInAFullBudget(t *testing.T) {
+	b := NewBudget(BudgetOptions{Limit: 1000 << 10})
+	o := Options{Budget: b}
+	g := share.New(o, 1, 2).(*group)
+	s, _ := openTest(t, o)
+	writeFrame(t, s, g, 1, large)
+	if !writeFrame(t, s, g, 2, large) || g.tier.window != 18 {
+		t.Fatalf("the group holds %v", g.tier)
+	}
+	writeFrame(t, s, g, 3, huge) // needs 2^19
+	if g.tier.window != 18 {
+		t.Errorf("after a frame that needs more: %v", g.tier)
+	}
+	late, _ := openTest(t, o)
+	for i := 4; i < 9; i++ { // late asks for a new start
+		writeFrame(t, s, g, i, large)
+		writeFrame(t, late, g, i, large)
+	}
+	if g.tier.window != 18 || !late.open {
+		t.Errorf("after a new start: %v, the late stream shares: %v", g.tier, late.open)
+	}
+	b.Hold(500 << 10)
+	writeFrame(t, s, g, 9, large)
+	if g.tier.window != 18 || !s.open {
+		t.Errorf("past the limit: %v, shared: %v", g.tier, s.open)
+	}
+	b.Hold(-500 << 10)
+}
+
+// A group whose window is below its frame takes a larger one once room
+// frees up.
+func TestGroupGrowsWhenRoomFreesUp(t *testing.T) {
+	b := NewBudget(BudgetOptions{Limit: 3 << 20})
+	o := Options{Budget: b}
+	g := share.New(o, 1, 100).(*group)
+	s, _ := openTest(t, o)
+	const taken = 2300 << 10
+	b.Hold(taken)
+	for i := 1; i < 5; i++ {
+		writeFrame(t, s, g, i, large)
+	}
+	if g.enc == nil || g.tier.holds(len(large)) {
+		t.Fatalf("no room, yet the group holds %v", g.tier)
+	}
+	b.Hold(-taken)
+	writeFrame(t, s, g, 5, large)
+	if !g.tier.holds(len(large)) {
+		t.Errorf("after room freed up: %v", g.tier)
+	}
+}
+
+// One frame that no window holds leaves the group and its streams the
+// windows their other frames need.
+func TestGroupForgetsAFrameNoWindowHolds(t *testing.T) {
+	b := NewBudget(BudgetOptions{Limit: 64 << 20})
+	o := Options{Budget: b}
+	g := share.New(o, 1, 2).(*group)
+	s, _ := openTest(t, o)
+	writeFrame(t, s, g, 1, large)
+	writeFrame(t, s, g, 2, large)
+	if giant := table(6000, 0); !writeFrame(t, s, g, 3, giant) || len(giant) < 1<<20 {
+		t.Fatalf("a frame of %d bytes was not shared", len(giant))
+	}
+	late, _ := openTest(t, o)
+	for i := 4; i < 9; i++ {
+		writeFrame(t, s, g, i, large)
+		writeFrame(t, late, g, i, large)
+	}
+	if !g.tier.holds(len(large)) || s.frame != len(large) {
+		t.Errorf("afterwards the group holds %v, and its stream's largest frame is %d", g.tier, s.frame)
+	}
+}

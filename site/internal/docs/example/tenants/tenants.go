@@ -143,7 +143,9 @@ func (a *Accounts) CountView(key string, id int64) live.View {
 }
 
 // Erase deletes an account's data for good: Deny refuses every later
-// open, Evict closes the database now, and the files go.
+// open, Evict closes the database now, and the files go. The denial ends
+// with the process, so the app records the key before, and calls Erase again
+// for every key it recorded when it starts.
 func (a *Accounts) Erase(ctx context.Context, key string) error {
 	if !validKey(key) {
 		return fmt.Errorf("tenants: %q is not an account", key)

@@ -644,6 +644,9 @@ func (b *Budget) open(coding string, o Options, seen *int64) (t tier, user, pick
 // group picks and books the tier of the encoder that g's streams share, as
 // a zstd stream of its own would get it, or, unless start is set, the
 // present one while that holds g's frame and the budget wants none smaller.
+// When there is no room for one that holds the frame, it keeps a present one
+// that is larger than what it would get, even past the limit: its streams
+// would each take an encoder instead. A limit below that one ends it.
 // With Refuse it is the least that holds the frame, and covered, what the
 // budget keeps booked for one of the streams while it has no encoder, pays
 // for it: a group never costs a stream its place.
@@ -662,6 +665,9 @@ func (b *Budget) group(g *group, start bool, covered int64) (tier, bool) {
 	if !b.refuse {
 		covered = 0
 		t, ok = b.pickZstd(g.opt, g.frame, tier{})
+		if (!ok || !t.holds(g.frame)) && g.tier.heap > t.heap && g.tier.heap <= b.limit {
+			t, ok = g.tier, true
+		}
 	}
 	g.seen = b.starved.Load()
 	if ok && !start && t.heap >= g.tier.heap && g.tier.holds(g.frame) {
@@ -674,7 +680,20 @@ func (b *Budget) group(g *group, start bool, covered int64) (tier, bool) {
 	if g.booked < was {
 		b.free()
 	}
+	g.freed = b.freed.Load()
 	return t, ok
+}
+
+// fits reports whether some window holds a frame of n bytes. One that none
+// holds says nothing about the window the others need.
+func (b *Budget) fits(o Options, n int) bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fit, _ := b.menu(Zstd, o, n)
+	return b.limit == 0 || len(fit) > 0
 }
 
 // first picks the tier of a brotli stream that holds t, what Open

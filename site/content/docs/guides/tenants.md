@@ -256,7 +256,7 @@ The relay job reads a database's unsent rows by id, finds each follow-up by its 
 
 - After a row fails, the later rows for the same target wait for the next pass, so a target gets a source's rows in order.
 - `OnCommit` wakes the job when the topics hold `relay`. The job also reads every database when the process starts and once an hour, which finds the rows of a commit whose wake-up a crash lost.
-- A delivery opens an account that is closed. A row for an erased account, whose `Do` returns `ErrErased`, counts as sent.
+- A delivery opens an account that is closed. A row for an erased account, whose `Do` returns `ErrErased`, counts as sent. That needs the denials in place before the job runs its first pass, so the start erases every recorded key first ([Erasing an account](#erasing-an-account)).
 - An account that was closed for months may still hold rows an older version wrote, so a follow-up keeps its name and its JSON fields.
 - A sweep deletes sent rows after the backups' retention window, and rows of `relay_done` later than that. After a restore of one database, the others mark the rows they sent it since that point as unsent, and the job delivers them again.
 
@@ -298,6 +298,8 @@ func (a *Accounts) Erase(ctx context.Context, key string) error {
 	return errors.Join(errs...)
 }
 ```
+
+A denial ends with the process. After a restart, an old link, a late relay row or a job would open the account again, as an empty database. So record the key in the shared database before calling `Erase`, and when the app starts, call `Erase` for every recorded key before any job and before the server listens. That also finishes an erasure that a crash cut off.
 
 A restore runs the same way: `Deny`, `Evict`, put the restored file in place, then `Allow(key)` lifts the denial. Pins held on an evicted value go stale: releasing them does nothing. An account replicated with Litestream also has its replica purged and its Litestream directory removed ([Backups](/docs/guides/backups#erasing-an-account)).
 
