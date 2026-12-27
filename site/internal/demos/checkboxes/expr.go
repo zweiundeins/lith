@@ -23,11 +23,12 @@ const (
 )
 
 // signals are the demo's own, declared on the stage: the grid's geometry,
-// the jump field, the box it asked for, a count of tiles and windows that
+// the jump field (from the field itself, which may hold a number typed
+// before Datastar ran), the box it asked for, a count of tiles and windows that
 // arrived, the last problem to report, hello, which a stream's first
 // frame sets to ask for the window (greet), the newest click and the
 // newest the server took (op, ack), and what demo.Pending keeps.
-var signals = `{_checkboxes: {cols: ` + strconv.Itoa(defaultCols) + `, pitch: ` + strconv.Itoa(defaultPitch) + `, item: ` + strconv.Itoa(defaultItem) + `, jump: '', target: 0, moved: 0, problem: '', hello: false, op: '', ack: '', synced: false, inflight: 0, recheck: false}}`
+var signals = `{_checkboxes: {cols: ` + strconv.Itoa(defaultCols) + `, pitch: ` + strconv.Itoa(defaultPitch) + `, item: ` + strconv.Itoa(defaultItem) + `, jump: document.getElementById('checkboxes-jump').value, target: 0, moved: 0, problem: '', hello: false, op: '', ack: '', synced: false, inflight: 0, recheck: false}}`
 
 // clicks are the boxes that wait: the newest click until the tab's clicks
 // view acks it (op ids grow with time, so a newer one acks the older ones

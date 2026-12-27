@@ -2,7 +2,10 @@ package web_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/zweiundeins/lith/site/internal/browser"
 	"github.com/zweiundeins/lith/site/internal/docs/example/board"
+	"github.com/zweiundeins/lith/site/internal/docs/example/web"
 )
 
 const (
@@ -58,6 +62,54 @@ func TestTypedEarly(t *testing.T) {
 	p.Wait(t, `document.getElementById('dirty').textContent === 'true' && document.querySelector('form input').value === 'early'`, 5*time.Second)
 	p.Eval(t, `document.querySelector('form button[type=submit]').click()`, nil)
 	p.Wait(t, `document.querySelector('form input').value === '' && document.getElementById('content').textContent.includes('early')`, 5*time.Second)
+}
+
+// TestTypedEarlyFields runs the page's typedEarly over one field of each
+// kind: false as the server rendered it, true once it holds something else.
+// The template has the same expression.
+func TestTypedEarlyFields(t *testing.T) {
+	p := browser.Start(t).NewPage(t, 1000, 800)
+	for _, f := range []struct{ field, change string }{
+		{`<input data-bind="_a">`, `e.value = 'x'`},
+		{`<input value="a" data-bind:a>`, `e.value = 'x'`},
+		{`<input type="number" data-bind="_a">`, `e.value = '7'`},
+		{`<input type="range" data-bind="_a">`, `e.value = '7'`},
+		{`<input type="range" value="20" data-bind="_a">`, `e.value = '7'`},
+		{`<input type="color" data-bind="_a">`, `e.value = '#ff0000'`},
+		{`<input type="checkbox" data-bind="_a">`, `e.click()`},
+		{`<input type="checkbox" value="v" checked data-bind="_a">`, `e.click()`},
+		{`<input type="radio" name="r" data-bind="_a">`, `e.click()`},
+		{`<textarea data-bind="_a">one
+two</textarea>`, `e.value = 'x'`},
+		{`<select data-bind="_a"><option>a<option>b</select>`, `e.value = 'b'`},
+		{`<select data-bind:a__event.change><option>a<option selected>b</select>`, `e.value = 'a'`},
+		{`<select multiple data-bind="_a"><option selected>a<option>b</select>`, `e.options[1].selected = true`},
+	} {
+		var before, after bool
+		p.Eval(t, fmt.Sprintf("document.body.innerHTML = `%s`, %s", f.field, web.TypedEarly), &before)
+		p.Eval(t, fmt.Sprintf("(() => { const e = document.body.firstChild; %s })(), %s", f.change, web.TypedEarly), &after)
+		if before || !after {
+			t.Errorf("%s: %t as rendered, %t after %s", f.field, before, after, f.change)
+		}
+	}
+	var unbound bool
+	p.Eval(t, "document.body.innerHTML = '<input>', document.body.firstChild.value = 'x', "+web.TypedEarly, &unbound)
+	if unbound {
+		t.Error("a field without data-bind counts")
+	}
+
+	constant := regexp.MustCompile("(?s)const typedEarly = `.*?`")
+	mine, err := os.ReadFile("expr.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := os.ReadFile("../../../../../template/internal/views/expr.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := constant.Find(mine), constant.Find(template); len(a) == 0 || string(a) != string(b) {
+		t.Errorf("the template's typedEarly differs:\n%s\n%s", a, b)
+	}
 }
 
 // add types a title into the add form and submits it.

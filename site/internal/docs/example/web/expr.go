@@ -36,9 +36,12 @@ func signals(tab, build string, p board.Prefs) string {
 	return fmt.Sprintf(`{_tab: %q, _ops: {add: {op: '', ack: '', refused: false, inflight: 0, recheck: false}}, _synced: false, _problem: '', _compact: %t, _ping: 0, _beat: 0, _build: %q, _dirty: %s}`, tab, p.Compact, build, typedEarly)
 }
 
-// typedEarly is true when a field already holds something else than the
-// server rendered: typed before Datastar ran, or restored by the browser.
-const typedEarly = `[...document.querySelectorAll('input[data-bind], textarea[data-bind]')].some(e => e.value !== e.defaultValue)`
+// typedEarly is true when a field that data-bind binds holds something else
+// than the server rendered: typed before Datastar ran, or restored by the
+// browser. A copy of the field, reset, holds what the server rendered.
+const typedEarly = `[...document.querySelectorAll('input, textarea, select')].some(e => [...e.attributes].some(a => a.name.startsWith('data-bind')) &&
+	((form, state) => (form.append(e.cloneNode(true)), form.reset(), state(form.firstChild) !== state(e)))(
+		document.createElement('form'), f => [f.checked, f.value, ...[...f.selectedOptions ?? []].map(o => o.value)].join()))`
 
 // openStream opens the tab's stream, and marks the page out of sync until
 // the tab view's first frame. retry 'error' retries network errors and

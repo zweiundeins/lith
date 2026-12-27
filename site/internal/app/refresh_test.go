@@ -22,6 +22,24 @@ func TestTypedEarly(t *testing.T) {
 	p.Wait(t, `document.querySelector('.gb__message')?.textContent === 'early' && document.querySelector('[data-bind="_guestbook.message"]').value === ''`, 10*time.Second)
 }
 
+// TestJumpTypedEarly: a number typed into the checkboxes' jump field before
+// Datastar ran stays, and an empty field stays empty.
+func TestJumpTypedEarly(t *testing.T) {
+	_, base := apptest.Start(t)
+	b := browser.Start(t)
+	for _, early := range []string{"", "750000"} {
+		p := b.NewPage(t, 1280, 900)
+		p.AddInitScript(t, `new MutationObserver((_, o) => { const e = document.getElementById('checkboxes-jump'); if (e) { o.disconnect(); e.value = '`+early+`' } }).observe(document, {childList: true, subtree: true})`)
+		p.Navigate(t, base+"/demos/checkboxes")
+		p.Wait(t, `document.querySelector('.live-badge.is-live')`, 10*time.Second)
+		var got string
+		p.Eval(t, `document.getElementById('checkboxes-jump').value`, &got)
+		if got != early {
+			t.Errorf("%q typed before Datastar ran became %q", early, got)
+		}
+	}
+}
+
 // TestRefreshAfterDeploy reconnects the guestbook's page as a page that a
 // former build rendered does after a deploy. The parts around the demo are
 // rendered afresh, while the demo keeps what was typed into it and the
