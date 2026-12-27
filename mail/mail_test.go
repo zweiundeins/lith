@@ -177,11 +177,13 @@ func TestInjection(t *testing.T) {
 type server struct {
 	answers  map[string]string // by command; "." answers the content
 	starttls *tls.Config
-	hangUp   bool   // closes after it accepted the content
-	silent   bool   // never greets
-	mute     bool   // takes the content and never answers it
-	cuts     bool   // takes the content and hangs up
-	auth     string // "PLAIN" if empty
+	hangUp   bool     // closes after it accepted the content
+	silent   bool     // never greets
+	mute     bool     // takes the content and never answers it
+	cuts     bool     // takes the content and hangs up
+	auth     string   // "PLAIN" if empty
+	offers   []string // further extensions
+	stops    string   // answers the content's first line with this and hangs up
 }
 
 // serve answers one session and returns the lines it read.
@@ -207,6 +209,10 @@ func (s server) serve(conn net.Conn) (lines []string) {
 		}
 		lines = append(lines, l)
 		if data {
+			if s.stops != "" {
+				tp.PrintfLine("%s", s.stops)
+				return lines
+			}
 			if l == "." {
 				data = false
 				if s.mute {
@@ -224,10 +230,14 @@ func (s server) serve(conn net.Conn) (lines []string) {
 		}
 		switch cmd := strings.ToUpper(strings.SplitN(l, " ", 2)[0]); cmd {
 		case "EHLO":
+			tp.PrintfLine("250-fake")
+			for _, e := range s.offers {
+				tp.PrintfLine("250-%s", e)
+			}
 			if _, encrypted := conn.(*tls.Conn); s.starttls != nil && !encrypted {
-				tp.PrintfLine("250-fake\r\n250 STARTTLS")
+				tp.PrintfLine("250 STARTTLS")
 			} else {
-				tp.PrintfLine("250-fake\r\n250 AUTH %s", cmp.Or(s.auth, "PLAIN"))
+				tp.PrintfLine("250 AUTH %s", cmp.Or(s.auth, "PLAIN"))
 			}
 		case "STARTTLS":
 			tp.PrintfLine("220 go on")
@@ -597,5 +607,88 @@ func TestPasswordStaysOutOfJSON(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&b, nil)).Info("config", "config", struct{ Mail SMTP }{SMTP{Host: "h", User: "ada", Password: "s3cret"}})
 	if strings.Contains(b.String(), "s3cret") || !strings.Contains(b.String(), "ada@h") {
 		t.Error(b.String())
+	}
+}
+
+// TestStopsInContent: a server that hangs up before the end of a mail does
+// not have it, and what it said before that counts.
+func TestStopsInContent(t *testing.T) {
+	srvTLS, clientTLS := certificate(t)
+	m := hello
+	m.Files = []File{{Name: "f", Type: "a/b", Data: make([]byte, 16<<20)}} // more than the sockets hold
+	for _, implicit := range []*tls.Config{nil, srvTLS} {
+		for _, c := range []struct {
+			answer              string
+			permanent, deferred bool
+		}{
+			{"552 5.3.4 too large", true, false},
+			{"451 try later", false, true},
+			{"421 closing down", false, false},
+			{"250 queued", false, false},
+		} {
+			port, _ := listen(t, server{stops: c.answer}, implicit)
+			err := SMTP{Host: "127.0.0.1", Port: port, From: from, tls: clientTLS, implicit: implicit != nil}.Send(t.Context(), m)
+			_, deferred := errors.AsType[*Deferred](err)
+			_, unconfirmed := errors.AsType[*Unconfirmed](err)
+			if err == nil || Permanent(err) != c.permanent || deferred != c.deferred || unconfirmed {
+				t.Errorf("%s, TLS %v: %T %v", c.answer, implicit != nil, err, err)
+			}
+		}
+	}
+}
+
+// TestSize: a mail over the size that the server states is not uploaded.
+func TestSize(t *testing.T) {
+	m := hello
+	m.ID = "abc"
+	msg, _, err := compose(from, m, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size, fits := range map[string]bool{
+		fmt.Sprintf("SIZE %d", len(msg)): true, fmt.Sprintf("SIZE %d", len(msg)-1): false,
+		"SIZE": true, "SIZE 0": true, "SIZE large": true,
+	} {
+		port, got := listen(t, server{offers: []string{size}}, nil)
+		err := SMTP{Host: "127.0.0.1", Port: port, From: from}.Send(t.Context(), m)
+		if (err == nil) != fits || Permanent(err) == fits || slices.Contains(<-got, "DATA") != fits {
+			t.Errorf("%s: %v", size, err)
+		}
+	}
+}
+
+// stalls is a connection that breaks once DATA has gone out.
+type stalls struct {
+	net.Conn
+	data, broken bool
+}
+
+func (c *stalls) Write(b []byte) (int, error) {
+	if c.broken = c.broken || c.data; c.broken {
+		return 0, errors.New("broken")
+	}
+	c.data = string(b) == "DATA\r\n"
+	return c.Conn.Write(b)
+}
+
+func (c *stalls) Read(b []byte) (int, error) {
+	if c.broken {
+		return 0, errors.New("broken")
+	}
+	return c.Conn.Read(b)
+}
+
+// TestUnsentContent: a short mail that never left the process is not one the
+// server may have.
+func TestUnsentContent(t *testing.T) {
+	client, srv := net.Pipe()
+	go server{}.serve(srv)
+	defer client.Close()
+	msg, to, _ := compose(from, hello, at)
+	ses := &session{SMTP: SMTP{Host: "127.0.0.1", From: from, answer: time.Minute}, conn: &stalls{Conn: client}, limit: time.NewTimer(time.Minute)}
+	ses.configure()
+	err := ses.send(to, msg)
+	if _, unconfirmed := errors.AsType[*Unconfirmed](err); err == nil || unconfirmed {
+		t.Errorf("%T %v", err, err)
 	}
 }

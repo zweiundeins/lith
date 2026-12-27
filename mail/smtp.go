@@ -192,6 +192,10 @@ func (s *session) send(to string, msg []byte) error {
 	if ok, _ := c.Extension("SMTPUTF8"); !ok && strings.ContainsFunc(to, func(r rune) bool { return r >= 0x80 }) {
 		return &Refused{fmt.Errorf("mail: %s does not take %q, whose local part is not ASCII", s.Host, to)}
 	}
+	_, size := c.Extension("SIZE")
+	if most, _ := strconv.Atoi(size); most > 0 && len(msg) > most {
+		return &Refused{fmt.Errorf("mail: %d bytes are too large for %s, which takes %d", len(msg), s.Host, most)}
+	}
 	if err := c.Mail(s.From.Address); err != nil {
 		return fmt.Errorf("mail: sender: %w", err)
 	}
@@ -202,7 +206,17 @@ func (s *session) send(to string, msg []byte) error {
 	if err != nil {
 		return answered("data", err)
 	}
-	if _, err := w.Write(msg); err != nil {
+	_, err = w.Write(msg)
+	if err == nil {
+		err = c.Text.W.Flush() // w.Close would drop its error
+	}
+	if err != nil {
+		// Without the final dot the server does not have the mail, but it
+		// may have said why it hung up.
+		_, _, said := c.Text.ReadResponse(250)
+		if _, ok := errors.AsType[*textproto.Error](said); ok {
+			return answered("content", said)
+		}
 		return err
 	}
 	s.limit.Reset(s.answer)
