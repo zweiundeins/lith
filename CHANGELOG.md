@@ -33,6 +33,10 @@ And:
 - `backup`: `RestoreIfMissing` and `Restore` fail when the replica holds WAL segments but no full image. They took it for a new database, and the app started empty.
 - `backup`: `RestoreAt` fails for a moment around which the server's clock was set back, instead of returning an older state.
 - `backup`: a restart right after the first sync goes on with its history on a storage provider that lists new objects late, instead of starting over from a full image.
+- `backup`: `Attach`, and a sync after a failed one, no longer hold the list of all WAL segments in memory: 14 MiB instead of 200 MiB with 930,000 segments on S3, a month of a database that writes 30,000 a day.
+- `backup`: `RestoreAt` with a time from `RestoreTimeline` or `RestoreWindow` restores that point, not the state before it. S3 lists whole seconds, so there such a time takes in all of its second: give the fraction to stop inside it.
+- `backup`: `Config` keeps `SecretAccessKey` out of logs, `fmt` output and JSON, so one written as JSON no longer survives the round trip.
+- `backup`: an `Attach` that fails leaves no `litestream_*` series behind, the warning about an emptied replica names its newest version or says that there may be newer ones, and with `AsOf` a repeated upload on a bucket encrypted with KMS keys gets a warning of its own.
 - `sqlite`: a `sql.Scanner` whose `Scan` queries the transaction it is scanned from blocks for ever, as with plain `database/sql` on this version of the driver. That began with v0.5.13, whose entry did not say so. Query after `Scan` has returned.
 - `sqlite`: since v0.5.13 an empty BLOB scans into a `[]byte` as an empty slice, not as nil: check `len(b) == 0` where you checked `b == nil`. NULL is still nil.
 - `dbmetrics`: over a driver that cannot validate or reset its connections, a connection whose transaction's context ended is closed, not used again. modernc.org/sqlite can do both.

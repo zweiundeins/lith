@@ -195,6 +195,38 @@ func ConfigFromEnv(prefix string) (Config, error)
 
 ConfigFromEnv reads a Config from the environment variables prefix plus BUCKET, ENDPOINT, REGION, ACCESS\_KEY\_ID, SECRET\_ACCESS\_KEY, FORCE\_PATH\_STYLE and CONTENT\_MD5 (bools), DIR, PREFIX, RETENTION, SNAPSHOT\_INTERVAL, SNAPSHOT\_TIMEOUT, LOCAL\_L0\_RETENTION, MONITOR\_INTERVAL and PURGE\_SETTLE (durations such as 720h), and AS\_OF (RFC 3339, such as 2026-12-22T04:10:00Z). With prefix "BACKUP\_" the bucket is BACKUP\_BUCKET.
 
+#### func (Config) GoString {#Config.GoString}
+
+```go
+func (c Config) GoString() string
+```
+
+GoString is String, so that %#v does not print the secret key either.
+
+#### func (Config) LogValue {#Config.LogValue}
+
+```go
+func (c Config) LogValue() slog.Value
+```
+
+LogValue keeps the secret key out of the log.
+
+#### func (Config) MarshalJSON {#Config.MarshalJSON}
+
+```go
+func (c Config) MarshalJSON() ([]byte, error)
+```
+
+MarshalJSON keeps the secret key out of a struct that is logged as JSON.
+
+#### func (Config) String {#Config.String}
+
+```go
+func (c Config) String() string
+```
+
+String keeps the secret key out of the log.
+
 ### type MaintenanceOptions {#MaintenanceOptions}
 
 ```go
@@ -278,7 +310,7 @@ Call detach once, before the application closes the database and after its write
 
 When the newest snapshot is older than the snapshot interval, Attach writes one in the background after the first sync, bounded by Config.SnapshotTimeout, so that a database attached only between maintenance passes still gets snapshots, and its WAL segments a floor to be pruned at. detach cancels it and waits for it to stop before the final sync, on S3 with the abort of the upload it cut off (10 s at most); a database detached before its snapshot is done gets one on its next Attach.
 
-Before the first sync Attach compares the newest local WAL segment the replica holds with the replica's copy, a listing and a read of 16 bytes, and starts from a full image, with a warning, when they differ (see the package doc).
+Before the first sync Attach compares the newest local WAL segment the replica holds with the replica's copy, a listing and a read of 16 bytes, and starts from a full image, with a warning, when they differ (see the package doc). Litestream then lists every WAL segment of the retention window twice, on S3 a request per 1,000 segments each time.
 
 Litestream v0.5.21 keeps the encoder of the last LTX file it wrote for each attached database, about 155 KiB of Go heap, more while that file is a whole large database, until a fix upstream: count it against GOMEMLIMIT where hundreds of databases are attached.
 
@@ -336,7 +368,7 @@ Restore writes the latest state of the replica under name to out, which must not
 func (m *Manager) RestoreAt(ctx context.Context, name, out string, at time.Time) error
 ```
 
-RestoreAt writes the replica under name as of at (zero for the latest) to out, which must not exist yet. Any moment inside the retention window is reachable, not only snapshots. A time before the oldest retained point gives ErrNothingToRestore; check it against RestoreWindow for a clearer message. It fails for a time around which the server's clock was set back, since the segments' dates then name two states. When out then takes a database's place, leave the Litestream directory there (see the package doc).
+RestoreAt writes the replica under name as of at (zero for the latest) to out, which must not exist yet. Any moment inside the retention window is reachable, not only snapshots. A time that RestoreWindow or RestoreTimeline reports restores that point; S3 lists whole seconds, so there it takes in everything listed in that second. A time before the oldest retained point gives ErrNothingToRestore; check it against RestoreWindow for a clearer message. It fails for a time around which the server's clock was set back, since the segments' dates then name two states. When out then takes a database's place, leave the Litestream directory there (see the package doc).
 
 #### func (*Manager) RestoreIfMissing {#Manager.RestoreIfMissing}
 
@@ -364,7 +396,7 @@ RestoreTimeline lists the replica under name as a Timeline. Snapshots are listed
 func (m *Manager) RestoreWindow(ctx context.Context, name string) (earliest, latest time.Time, err error)
 ```
 
-RestoreWindow reports the times a restore of the replica under name can reach: after earliest, the oldest full image (a snapshot or the first sync), up to latest. It lists the replica, so call it on demand, not per request.
+RestoreWindow reports the times a restore of the replica under name can reach: from earliest, the oldest full image (a snapshot or the first sync), up to latest. It lists the replica, so call it on demand, not per request.
 
 #### func (*Manager) RetentionWindow {#Manager.RetentionWindow}
 
