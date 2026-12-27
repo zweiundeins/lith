@@ -14,8 +14,9 @@ lith.zweiundeins.gmbh {
 			roll_keep_for 720h
 		}
 		# A tab id lets whoever has it pace or end that tab's stream: the
-		# log keeps a hash of it. Page-Path, the page's address with its
-		# query, can hold more than the log should keep.
+		# log keeps a hash of it. Page-Path repeats the page's address,
+		# which the page's own request logged. No address of the site holds
+		# a secret, so request>uri and request>headers>Referer stay.
 		format filter {
 			wrap json
 			fields {
