@@ -298,11 +298,8 @@ var (
 	senderText = regexp.MustCompile(`(?i)relay|sender|quota|block|black ?list|\bip\b|\bhost\b|dns|auth|password|too many`)
 )
 
-// final reports whether no retry would deliver this mail. A closed relay, a
-// used-up quota, a blocked host or a refused sender also answers with a 5xx,
-// to every mail there is, so a 5xx counts only if it speaks of this one. In
-// doubt it is not final: a dead address costs some retries, the other
-// mistake the whole queue.
+// final reports whether no retry would deliver this mail. A 5xx may also be
+// about the sender, and so about every mail: in doubt it is not final.
 func final(what string, e *textproto.Error) bool {
 	if e.Code < 500 {
 		return false
