@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/textproto"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -490,6 +491,8 @@ func (b *Outbox) logFailure(m Mail, answered bool, err error) {
 	text := reason(err)
 	if answered {
 		text = "answered with a no, see List"
+	} else if tp, ok := errors.AsType[*textproto.Error](err); ok {
+		text = strings.Replace(err.Error(), tp.Error(), fmt.Sprintf("%d, see List", tp.Code), 1)
 	}
 	b.o.Log.Warn("mail not sent", "id", m.ID, "kind", m.Kind, "err", text)
 }

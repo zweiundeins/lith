@@ -158,7 +158,7 @@ type Mail struct {
 // Queue stores m in the command's transaction and wakes the Outbox once the
 // command has committed. It returns the mail's ID. An empty To or Kind is an
 // error, which undoes the command: check for a person without an address
-// first. A malformed address is none: that mail ends as Failed.
+// first. A malformed address is no error here: that mail ends as Failed.
 func Queue(tx *writer.Tx, m Mail) (int64, error) {
 	if m.To == "" || m.Kind == "" {
 		return 0, errors.New("outbox: a mail needs To and Kind")

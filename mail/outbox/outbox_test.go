@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/textproto"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1220,4 +1222,21 @@ func TestPendingWithoutKey(t *testing.T) {
 		}
 		return err
 	})
+}
+
+// TestLogWithoutAnswer: the log has the server's code, not its words, which
+// may name the recipient.
+func TestLogWithoutAnswer(t *testing.T) {
+	e := setup(t, Options{})
+	var log strings.Builder
+	e.b.o.Log = slog.New(slog.NewTextHandler(&log, nil))
+	e.send = func(context.Context, mail.Message) error {
+		return fmt.Errorf("mail: recipient: %w", &textproto.Error{Code: 421, Msg: "4.7.0 <ada@example.com> try again later"})
+	}
+	id := e.queue(Mail{})
+	e.flush(0)
+	if s := log.String(); strings.Contains(s, "ada@") || !strings.Contains(s, "mail: recipient: 421") {
+		t.Error(s)
+	}
+	e.want("List", e.entry(id).Reason, `mail: recipient: 421 "4.7.0 <ada@example.com> try again later"`)
 }
