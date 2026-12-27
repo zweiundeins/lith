@@ -1037,3 +1037,91 @@ func TestClockCameBack(t *testing.T) {
 	e.flush(0)
 	e.want("sent", e.texts(), "a b")
 }
+
+// TestCrashes: a mail whose every attempt takes the process down ends too,
+// and the attempts get rarer.
+func TestCrashes(t *testing.T) {
+	e := setup(t, Options{})
+	id := e.queue(Mail{Data: []byte("a"), Secret: true})
+	crashes := 0
+	for e.entry(id).State == Waiting && crashes < 100 {
+		e.now = e.entry(id).Due
+		if _, _, ok, err := e.b.claim(t.Context(), id); err != nil {
+			t.Fatal(err)
+		} else if ok {
+			crashes++
+		}
+	}
+	if got := e.entry(id); got.State != Failed || got.Reason == "" || crashes > 50 || e.data(id) != "" || e.now.Sub(start) > 80*time.Hour {
+		t.Errorf("%d crashes in %v: %+v", crashes, e.now.Sub(start), got)
+	}
+	if s := e.b.Stats(); s.Failed != 1 {
+		t.Errorf("stats %+v", s)
+	}
+}
+
+// TestSweepFails: a table of the app's that refers to old mails stops
+// their clean-up, not the mail.
+func TestSweepFails(t *testing.T) {
+	e := setup(t, Options{})
+	id := e.queue(Mail{})
+	e.flush(0)
+	e.do(func(tx *writer.Tx) error {
+		if _, err := tx.Exec(`CREATE TABLE invites (mail INTEGER REFERENCES lith_mail(id))`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO invites VALUES (?)`, id)
+		return err
+	})
+	e.now = e.now.Add(31 * 24 * time.Hour)
+	next := e.queue(Mail{})
+	if err := e.b.Flush(t.Context()); err == nil {
+		t.Error("no error")
+	}
+	if got := e.entry(next); got.State != Sent {
+		t.Errorf("%+v", got)
+	}
+	if err := e.b.Flush(t.Context()); err != nil {
+		t.Errorf("swept again at the next look: %v", err)
+	}
+}
+
+// TestTablesDropped: an Exclusive may drop every table of the app.
+func TestTablesDropped(t *testing.T) {
+	e := setup(t, Options{})
+	e.queue(Mail{})
+	e.flush(0)
+	err := e.w.Exclusive(t.Context(), func(ctx context.Context, conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `DROP TABLE lith_mail`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.flush(0)
+	e.texts()
+	e.queue(Mail{Data: []byte("a")})
+	e.flush(0)
+	e.want("after the reset", e.texts(), "a")
+}
+
+// TestHungUp: a server that hangs up after every finished mail may have
+// delivered each, so the copies are few and spread out.
+func TestHungUp(t *testing.T) {
+	e := setup(t, Options{})
+	tries := 0
+	e.send = func(context.Context, mail.Message) error {
+		tries++
+		return &mail.Unconfirmed{Err: errors.New("hung up"), HungUp: true}
+	}
+	id := e.queue(Mail{})
+	for e.entry(id).State == Waiting && e.now.Before(start.Add(100*time.Hour)) {
+		e.flush(max(0, e.entry(id).Due.Sub(e.now)))
+		if tries == 1 && !e.entry(id).Due.Equal(start.Add(time.Minute)) {
+			t.Errorf("after the first: %+v", e.entry(id))
+		}
+	}
+	if d := e.now.Sub(start); tries != maxHungUp || d < 60*time.Hour || d > 72*time.Hour {
+		t.Errorf("%d copies in %v", tries, d)
+	}
+}

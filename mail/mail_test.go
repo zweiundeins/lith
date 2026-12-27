@@ -378,7 +378,8 @@ func TestLoginOnly(t *testing.T) {
 // TestAddresses: an address cannot leave the brackets of MAIL and RCPT, and
 // a From that is none sends nothing.
 func TestAddresses(t *testing.T) {
-	for _, to := range []string{`"eve@evil.example> ORCPT=rfc822;x"@company.example`, `"a b"@x.example`, `"a\"b"@x.example`, `a@[x>y]`} {
+	for _, to := range []string{`"eve@evil.example> ORCPT=rfc822;x"@company.example`, `"a b"@x.example`, `"a\"b"@x.example`, `a@[x>y]`,
+		`"eve@evil.example"@company.example`, "eve%evil.example@company.example", "evil.example!eve@company.example", `"a..b"@x.example`, "a@x..example"} {
 		m := hello
 		m.To = to
 		if err := (SMTP{Host: "127.0.0.1", Port: 1, From: from}).Send(t.Context(), m); !Permanent(err) {
@@ -404,12 +405,12 @@ func TestAddresses(t *testing.T) {
 func TestUnconfirmed(t *testing.T) {
 	port, _ := listen(t, server{mute: true}, nil)
 	err := SMTP{Host: "127.0.0.1", Port: port, From: from, answer: 50 * time.Millisecond}.Send(t.Context(), hello)
-	if _, ok := errors.AsType[*Unconfirmed](err); !ok || !errors.Is(err, context.DeadlineExceeded) {
+	if u, ok := errors.AsType[*Unconfirmed](err); !ok || u.HungUp || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("%v", err)
 	}
 	port, _ = listen(t, server{cuts: true}, nil)
 	err = SMTP{Host: "127.0.0.1", Port: port, From: from}.Send(t.Context(), hello)
-	if _, ok := errors.AsType[*Unconfirmed](err); ok || err == nil || Permanent(err) {
+	if u, ok := errors.AsType[*Unconfirmed](err); !ok || !u.HungUp || Permanent(err) {
 		t.Errorf("hung up: %v", err)
 	}
 }
@@ -536,6 +537,65 @@ func TestPasswordStaysOut(t *testing.T) {
 		fmt.Fprintf(&b, f+f+"\n", s, &s)
 	}
 	if strings.Contains(b.String(), "s3cret") || !strings.Contains(b.String(), "smtp://ada@smtp.example.com:587") {
+		t.Error(b.String())
+	}
+}
+
+// TestGreeting: a container's name is none that a mail server takes.
+func TestGreeting(t *testing.T) {
+	v4 := &net.TCPAddr{IP: net.IPv4(172, 17, 0, 2), Port: 4711}
+	for _, c := range []struct {
+		set, host string
+		local     net.Addr
+		want      string
+	}{
+		{"", "tower.example.com", v4, "tower.example.com"},
+		{"", "a2416e2148ce", v4, "[172.17.0.2]"},
+		{"", "my_app.example.com", v4, "[172.17.0.2]"},
+		{"", "", &net.TCPAddr{IP: net.ParseIP("2001:db8::1")}, "[IPv6:2001:db8::1]"},
+		{"mail.example.com", "a2416e2148ce", v4, "mail.example.com"},
+		{"", "a2416e2148ce", &net.UnixAddr{}, "localhost"},
+	} {
+		if got := greeting(c.set, c.host, c.local); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+	port, got := listen(t, server{}, nil)
+	if err := (SMTP{Host: "127.0.0.1", Port: port, From: from, Hello: "app.example.com"}).Send(t.Context(), hello); err != nil {
+		t.Fatal(err)
+	}
+	if l := <-got; l[0] != "EHLO app.example.com" {
+		t.Errorf("%q", l[0])
+	}
+}
+
+// TestDomain: a domain that is not ASCII goes out in its xn-- form, in the
+// envelope and the header.
+func TestDomain(t *testing.T) {
+	port, got := listen(t, server{}, nil)
+	m := hello
+	m.To = "Ada <ada@MÜLLER.example>"
+	if err := (SMTP{Host: "127.0.0.1", Port: port, From: from}).Send(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join(<-got, "\n")
+	for _, want := range []string{"RCPT TO:<ada@xn--mller-kva.example>", `To: "Ada" <ada@xn--mller-kva.example>`} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("no %q in\n%s", want, lines)
+		}
+	}
+	m.To = "jürg@example.com"
+	port, _ = listen(t, server{}, nil)
+	if err := (SMTP{Host: "127.0.0.1", Port: port, From: from}).Send(t.Context(), m); !Permanent(err) {
+		t.Errorf("a server without SMTPUTF8: %v", err)
+	}
+}
+
+// TestPasswordStaysOutOfJSON: a struct with the settings may be logged.
+func TestPasswordStaysOutOfJSON(t *testing.T) {
+	var b strings.Builder
+	slog.New(slog.NewJSONHandler(&b, nil)).Info("config", "config", struct{ Mail SMTP }{SMTP{Host: "h", User: "ada", Password: "s3cret"}})
+	if strings.Contains(b.String(), "s3cret") || !strings.Contains(b.String(), "ada@h") {
 		t.Error(b.String())
 	}
 }

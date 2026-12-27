@@ -36,8 +36,12 @@ const (
 	// takes it and does not answer. The second waits an hour after the
 	// first, the third two more.
 	maxUnconfirmed = 3
-	held           = "held: "
-	batch          = 1000 // rows a command changes at most
+	// maxHungUp is the same for a server that hangs up instead. Most often
+	// it is down and has none of them, so there are more, over 63 hours:
+	// after a minute, and then after 1, 2, 4, 8, 16 and 32 hours.
+	maxHungUp = 8
+	held      = "held: "
+	batch     = 1000 // rows a command changes at most
 )
 
 // Options configure an Outbox. Sender and Render are required.
@@ -63,7 +67,9 @@ type Options struct {
 	// is not counted.
 	GiveUp time.Duration
 	// Keep is how long sent, skipped and failed mails stay in the table
-	// (default 30 days, at least 24h).
+	// (default 30 days, at least 24h). A column of the app's that refers to
+	// lith_mail needs ON DELETE SET NULL or CASCADE, or no mail that it names
+	// can be deleted.
 	Keep time.Duration
 	Log  *slog.Logger     // slog.Default() if nil
 	Now  func() time.Time // time.Now if nil; Queue always stamps with time.Now
@@ -206,12 +212,6 @@ func (b *Outbox) Flush(ctx context.Context) error {
 	b.pass.Lock()
 	defer b.pass.Unlock()
 	b.failures, b.noes = 0, [2]int{}
-	if now := b.o.Now(); now.Sub(b.lastSweep) >= time.Hour {
-		if err := b.sweep(ctx, now); err != nil {
-			return err
-		}
-		b.lastSweep = now
-	}
 	for ctx.Err() == nil {
 		more, err := b.step(ctx)
 		if err != nil {
@@ -221,7 +221,14 @@ func (b *Outbox) Flush(ctx context.Context) error {
 			break
 		}
 	}
-	return b.gauge(ctx)
+	err := b.gauge(ctx)
+	if now := b.o.Now(); now.Sub(b.lastSweep) >= time.Hour {
+		b.lastSweep = now // after an error too: it would only fail again at every look
+		if e := b.sweep(ctx, now); e != nil {
+			err = errors.Join(err, fmt.Errorf("outbox: delete old mails: %w", e))
+		}
+	}
+	return err
 }
 
 // do runs a command of the Outbox. It is recorded even while ctx ends.
@@ -272,6 +279,14 @@ const (
 
 // look finds the mail to send next, and what stands in its way.
 func (b *Outbox) look(ctx context.Context, now time.Time) (next, error) {
+	n, err := b.find(ctx, now)
+	if noTable(err) {
+		return next{}, nil
+	}
+	return n, err
+}
+
+func (b *Outbox) find(ctx context.Context, now time.Time) (next, error) {
 	return b.db.ViewValue(ctx, func(tx *sql.Tx) (n next, err error) {
 		at := now.Unix()
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM lith_mail INDEXED BY lith_mail_expires
@@ -467,21 +482,44 @@ func (b *Outbox) logFailure(m Mail, answered bool, err error) {
 	b.o.Log.Warn("mail not sent", "id", m.ID, "kind", m.Kind, "err", text)
 }
 
-// claim takes the mail for one attempt, unless another Outbox did.
+// claim takes the mail for one attempt, unless another Outbox did. The next
+// is due after the lease or the usual wait, whichever is longer, and after
+// GiveUp there is none: an attempt that takes the process down with it never
+// gets to record, and would restart the app for ever.
 func (b *Outbox) claim(ctx context.Context, id int64) (m Mail, message string, ok bool, err error) {
+	ended := false
 	err = b.do(ctx, func(tx *writer.Tx) error {
 		now := b.o.Now() // the writer may have been busy since the look
+		ended = false
+		var attempts int
+		err := tx.QueryRow(`SELECT attempts FROM lith_mail WHERE id = ? AND state = 'waiting' AND due <= ?`, id, now.Unix()).Scan(&attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if waited(attempts) > b.o.GiveUp {
+			ended = true
+			tx.Touch(Topic)
+			_, err := tx.Exec(`UPDATE lith_mail SET state = 'failed', ended = ?, data = iif(secret, '', data),
+				reason = iif(reason = '', 'the process ended during each attempt', reason) WHERE id = ?`, now.Unix(), id)
+			return err
+		}
 		var notBefore int64
-		var err error
 		m, ok, err = scanMail(tx.QueryRow(`UPDATE lith_mail SET attempts = attempts + 1, due = ?1, reason = ''
 			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message, not_before`,
-			now.Add(lease).Unix(), id, now.Unix()), &message, &notBefore)
+			now.Add(max(lease, backoff(attempts+1))).Unix(), id, now.Unix()), &message, &notBefore)
 		m.NotBefore = time.Unix(notBefore, 0)
 		if ok {
 			tx.Touch(Topic)
 		}
 		return err
 	})
+	if ended && err == nil {
+		b.count(func(s *Stats) { s.Failed++ })
+		b.o.Log.Error("mail given up: the process ended during its attempts", "id", id)
+	}
 	return m, message, ok, err
 }
 
@@ -528,7 +566,8 @@ func (b *Outbox) recordOnce(ctx context.Context, m Mail, cut bool, outcome error
 	now := b.o.Now()
 	counted = func(*Stats) {}
 	skipped, isSkip := errors.AsType[skip](outcome)
-	_, unsure := errors.AsType[*mail.Unconfirmed](outcome)
+	u, unsure := errors.AsType[*mail.Unconfirmed](outcome)
+	hungUp := unsure && u.HungUp
 	err = b.do(ctx, func(tx *writer.Tx) error {
 		var attempts, unconfirmed int
 		err := tx.QueryRow(`SELECT attempts, unconfirmed FROM lith_mail WHERE id = ? AND state = 'waiting'`, m.ID).Scan(&attempts, &unconfirmed)
@@ -556,7 +595,7 @@ func (b *Outbox) recordOnce(ctx context.Context, m Mail, cut bool, outcome error
 			return end(Sent, "", func(s *Stats) { s.Sent++ })
 		case isSkip:
 			return end(Skipped, string(skipped), func(s *Stats) { s.Skipped++ })
-		case mail.Permanent(outcome) || unconfirmed >= maxUnconfirmed || !cut && waited(attempts) > b.o.GiveUp:
+		case mail.Permanent(outcome) || unconfirmed >= maxHungUp || unsure && !hungUp && unconfirmed >= maxUnconfirmed || !cut && waited(attempts) > b.o.GiveUp:
 			return end(Failed, reason(outcome), func(s *Stats) { s.Failed++ })
 		case cut && !unsure:
 			return again(attempts-1, now, "")
@@ -565,6 +604,11 @@ func (b *Outbox) recordOnce(ctx context.Context, m Mail, cut bool, outcome error
 		wait := backoff(attempts)
 		if unsure {
 			wait = time.Duration(unconfirmed) * time.Hour
+		}
+		if hungUp && unconfirmed == 1 {
+			wait = time.Minute
+		} else if hungUp {
+			wait = time.Hour << (unconfirmed - 2)
 		}
 		return again(attempts, now.Add(wait), reason(outcome))
 	})
@@ -613,7 +657,7 @@ func (b *Outbox) gauge(ctx context.Context) error {
 	var oldest int64
 	err := b.db.R.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE reason LIKE 'held: %'), coalesce(min(not_before) FILTER (WHERE not_before <= ?), 0)
 		FROM lith_mail WHERE state = 'waiting'`, b.o.Now().Unix()).Scan(&waiting, &heldBack, &oldest)
-	if err != nil {
+	if err != nil && !noTable(err) {
 		return err
 	}
 	b.count(func(s *Stats) { s.Waiting, s.Held, s.Oldest = waiting, heldBack, fromUnix(oldest) })

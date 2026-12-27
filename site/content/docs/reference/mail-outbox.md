@@ -25,7 +25,7 @@ The limits are per database. An app with a database per tenant and one mail serv
 
 #### At least once {#hdr-At_least_once}
 
-A mail can go out twice: after a crash between the server's answer and the commit that records it, the row is due again. Both copies carry the same Message-ID. An ordinary stop does not do it: Run waits for the answer of the mail under way, for up to five seconds. A server that takes a mail and does not answer within three minutes gets it again after an hour, and once more two hours later: then the mail ends as Failed.
+A mail can go out twice: after a crash between the server's answer and the commit that records it, the row is due again. Both copies carry the same Message-ID. An ordinary stop does not do it: Run waits for the answer of the mail under way, for up to five seconds. A server that takes a mail and does not answer within three minutes gets it again after an hour, and once more two hours later: then the mail ends as Failed. One that hangs up instead gets at most eight, spread over 63 hours.
 
 Run one Outbox per database. While two processes overlap in a deploy both may run: each mail is claimed in a command before it is sent, so only one of them sends it.
 
@@ -212,7 +212,9 @@ type Options struct {
 	// is not counted.
 	GiveUp time.Duration
 	// Keep is how long sent, skipped and failed mails stay in the table
-	// (default 30 days, at least 24h).
+	// (default 30 days, at least 24h). A column of the app's that refers to
+	// lith_mail needs ON DELETE SET NULL or CASCADE, or no mail that it names
+	// can be deleted.
 	Keep time.Duration
 	Log  *slog.Logger     // slog.Default() if nil
 	Now  func() time.Time // time.Now if nil; Queue always stamps with time.Now

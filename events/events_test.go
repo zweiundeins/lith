@@ -649,3 +649,35 @@ func TestReadsBeforeTheTables(t *testing.T) {
 		t.Errorf("the reads made %d tables", n)
 	}
 }
+
+// TestTablesDropped: an Exclusive may drop every table, as a reset does.
+func TestTablesDropped(t *testing.T) {
+	f := open(t, titles(1, same))
+	f.create(t, 1, "a")
+	err := f.w.Exclusive(t.Context(), func(ctx context.Context, conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'lith_%'`)
+		if err != nil {
+			return err
+		}
+		drop := ""
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			drop += "DROP TABLE " + name + ";"
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, drop+"DELETE FROM card_titles")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.create(t, 1, "b")
+	if got := f.titles(t); len(got) != 1 || got[1] != "b" {
+		t.Errorf("%v", got)
+	}
+}

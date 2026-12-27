@@ -152,6 +152,10 @@ type SMTP struct {
 	// local network, or with a certificate that does not verify. A login
 	// still needs TLS and a good certificate, or a loopback address.
 	Plaintext bool
+	// Hello is the name to greet the server with. If it is empty, that is
+	// the machine's host name where that is a full domain name, and else, as
+	// in most containers, the connection's own address.
+	Hello string
 
 }
 ```
@@ -174,13 +178,21 @@ func (s SMTP) LogValue() slog.Value
 
 LogValue keeps the password out of the log.
 
+#### func (SMTP) MarshalJSON {#SMTP.MarshalJSON}
+
+```go
+func (s SMTP) MarshalJSON() ([]byte, error)
+```
+
+MarshalJSON keeps the password out of a struct that is logged as JSON.
+
 #### func (SMTP) Send {#SMTP.Send}
 
 ```go
 func (s SMTP) Send(ctx context.Context, m Message) error
 ```
 
-Send delivers m. Once the server has accepted the mail Send returns nil, also when the connection breaks after that. What the server answers about this mail is a Refused or a Deferred, no answer to the finished mail an Unconfirmed, and anything else a plain error.
+Send delivers m. Once the server has accepted the mail Send returns nil, also when the connection breaks after that. What the server answers about this mail is a Refused or a Deferred, no answer to the finished mail an Unconfirmed, and anything else a plain error. An umlaut in a domain is sent in its xn-- form.
 
 #### func (SMTP) String {#SMTP.String}
 
@@ -219,7 +231,13 @@ Send calls f.
 ### type Unconfirmed {#Unconfirmed}
 
 ```go
-type Unconfirmed struct{ Err error }
+type Unconfirmed struct {
+	Err error
+	// HungUp is set if the server closed the connection instead of
+	// answering. It should not have the mail then (RFC 5321), but a proxy
+	// that runs out of patience before the server does looks the same.
+	HungUp bool
+}
 ```
 
 Unconfirmed wraps the error of a mail that was sent in full, but whose answer did not arrive in time: the server may have it, and a retry may deliver a second copy.

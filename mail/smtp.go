@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +16,10 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/zweiundeins/lith/internal/mailaddr"
 )
 
 const (
@@ -42,6 +46,10 @@ type SMTP struct {
 	// local network, or with a certificate that does not verify. A login
 	// still needs TLS and a good certificate, or a loopback address.
 	Plaintext bool
+	// Hello is the name to greet the server with. If it is empty, that is
+	// the machine's host name where that is a full domain name, and else, as
+	// in most containers, the connection's own address.
+	Hello string
 
 	// For tests: the roots, TLS from the start on any port, answerTimeout.
 	tls      *tls.Config
@@ -57,16 +65,21 @@ func (s SMTP) String() string {
 // GoString is String, so that %#v does not print the password either.
 func (s SMTP) GoString() string { return s.String() }
 
+// MarshalJSON keeps the password out of a struct that is logged as JSON.
+func (s SMTP) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }
+
 // LogValue keeps the password out of the log.
 func (s SMTP) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
 // Send delivers m. Once the server has accepted the mail Send returns nil,
 // also when the connection breaks after that. What the server answers about
 // this mail is a Refused or a Deferred, no answer to the finished mail an
-// Unconfirmed, and anything else a plain error.
+// Unconfirmed, and anything else a plain error. An umlaut in a domain is sent
+// in its xn-- form.
 func (s SMTP) Send(ctx context.Context, m Message) error {
-	if !addrSpec(s.From.Address) {
-		return fmt.Errorf("mail: From is no address: %q", s.From.Address)
+	var err error
+	if s.From.Address, err = mailaddr.Clean(s.From.Address); err != nil {
+		return fmt.Errorf("mail: From: %w", err)
 	}
 	msg, to, err := compose(s.From, m, time.Now())
 	if err != nil {
@@ -102,9 +115,7 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 		err = c.send(to, msg)
 	}
 	if u, ok := errors.AsType[*Unconfirmed](err); ok && ctx.Err() == nil {
-		// The server hung up instead of answering, which RFC 5321 takes for
-		// a mail not accepted.
-		err = u.Err
+		u.HungUp = true
 	}
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("mail: %w: %w", context.Cause(ctx), err)
@@ -151,10 +162,9 @@ func (s *session) send(to string, msg []byte) error {
 	if err != nil {
 		return err
 	}
-	if name, err := os.Hostname(); err == nil && name != "" {
-		if err := c.Hello(name); err != nil {
-			return err
-		}
+	host, _ := os.Hostname()
+	if err := c.Hello(greeting(s.Hello, host, s.conn.LocalAddr())); err != nil {
+		return err
 	}
 	if !s.secure {
 		if ok, _ := c.Extension("STARTTLS"); ok {
@@ -179,6 +189,9 @@ func (s *session) send(to string, msg []byte) error {
 			return fmt.Errorf("mail: login: %w", err)
 		}
 	}
+	if ok, _ := c.Extension("SMTPUTF8"); !ok && strings.ContainsFunc(to, func(r rune) bool { return r >= 0x80 }) {
+		return &Refused{fmt.Errorf("mail: %s does not take %q, whose local part is not ASCII", s.Host, to)}
+	}
 	if err := c.Mail(s.From.Address); err != nil {
 		return fmt.Errorf("mail: sender: %w", err)
 	}
@@ -197,12 +210,34 @@ func (s *session) send(to string, msg []byte) error {
 		if _, ok := errors.AsType[*textproto.Error](err); ok {
 			return answered("content", err)
 		}
-		return &Unconfirmed{fmt.Errorf("mail: no answer to the finished mail: %w", err)}
+		return &Unconfirmed{Err: fmt.Errorf("mail: no answer to the finished mail: %w", err)}
 	}
 	s.limit.Reset(quitTimeout)
 	c.Quit() // the server has the mail: an error here changes nothing
 	return nil
 }
+
+// greeting is the name for EHLO. Servers refuse one that is no full domain
+// name, such as a container's ID, and take an address instead (RFC 5321,
+// section 4.1.3).
+func greeting(set, host string, local net.Addr) string {
+	if set != "" {
+		return set
+	}
+	if fullName.MatchString(host) {
+		return host
+	}
+	a, ok := local.(*net.TCPAddr)
+	switch {
+	case !ok:
+		return "localhost"
+	case a.IP.To4() != nil:
+		return "[" + a.IP.String() + "]"
+	}
+	return "[IPv6:" + a.IP.String() + "]"
+}
+
+var fullName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]$`)
 
 // answered sorts a server's answer about this mail: a Refused if it is final,
 // else a Deferred, or err itself when the server is closing down (421).

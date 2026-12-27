@@ -185,23 +185,24 @@ type Writer struct {
 	err     error // set before done is closed
 
 	// The writer's goroutine alone uses these.
-	stmts    map[string]*list.Element // of *stmt in lru, by SQL text
-	lru      list.List                // the statements, the one used last first
-	retired  []*sql.Stmt              // see closeRetired
-	batch    []*request
-	errs     []error
-	topics   map[string]struct{}
-	after    []func()
-	values   []any       // the batch's published values, in commit order
-	pages    int         // WAL pages written since the last checkpoint
-	dirty    bool        // WAL pages written since the last TRUNCATE checkpoint
-	opsReady bool        // lith_ops exists
-	resReady bool        // lith_results exists
-	locals   map[any]any // Tx.SetLocal's
-	txTopics []string    // the backing arrays of the next Tx
-	txAfter  []func()
-	txValues []any
-	txRows   []*sql.Rows
+	stmts     map[string]*list.Element // of *stmt in lru, by SQL text
+	lru       list.List                // the statements, the one used last first
+	retired   []*sql.Stmt              // see closeRetired
+	batch     []*request
+	errs      []error
+	topics    map[string]struct{}
+	after     []func()
+	values    []any       // the batch's published values, in commit order
+	pages     int         // WAL pages written since the last checkpoint
+	dirty     bool        // WAL pages written since the last TRUNCATE checkpoint
+	opsReady  bool        // lith_ops exists
+	resReady  bool        // lith_results exists
+	locals    map[any]any // Tx.SetLocal's
+	schemaGen int         // Tx.SchemaGen's
+	txTopics  []string    // the backing arrays of the next Tx
+	txAfter   []func()
+	txValues  []any
+	txRows    []*sql.Rows
 
 	bus bus
 
@@ -893,6 +894,7 @@ func (w *Writer) forget() {
 	w.lru.Init()
 	w.closeRetired()
 	w.opsReady, w.resReady = false, false
+	w.schemaGen++
 }
 
 func (w *Writer) safely(what string, fn func()) {

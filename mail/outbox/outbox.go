@@ -23,7 +23,8 @@
 // same Message-ID. An ordinary stop does not do it: Run waits for the answer
 // of the mail under way, for up to five seconds. A server that takes a mail
 // and does not answer within three minutes gets it again after an hour, and
-// once more two hours later: then the mail ends as Failed.
+// once more two hours later: then the mail ends as Failed. One that hangs up
+// instead gets at most eight, spread over 63 hours.
 //
 // Run one Outbox per database.
 // While two processes overlap in a deploy both may run: each mail is
@@ -45,10 +46,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	netmail "net/mail"
 	"strings"
 	"time"
 
+	"github.com/zweiundeins/lith/internal/mailaddr"
 	"github.com/zweiundeins/lith/sqlite"
 	"github.com/zweiundeins/lith/writer"
 )
@@ -102,14 +103,17 @@ var schema = []string{
 
 type tablesKey struct{}
 
-// tables creates the table in this command, once per writer.
+// tables creates the table in this command, once per writer, and again
+// after an Exclusive, which may have dropped it.
 func tables(tx *writer.Tx) error {
-	ready, _ := tx.Local(tablesKey{}).(*bool)
-	if ready == nil {
-		ready = new(bool)
-		tx.SetLocal(tablesKey{}, ready)
+	gen := tx.SchemaGen()
+	made, _ := tx.Local(tablesKey{}).(*int)
+	if made == nil {
+		made = new(int)
+		*made = gen - 1
+		tx.SetLocal(tablesKey{}, made)
 	}
-	if *ready {
+	if *made == gen {
 		return nil
 	}
 	for _, s := range schema {
@@ -117,7 +121,7 @@ func tables(tx *writer.Tx) error {
 			return err
 		}
 	}
-	tx.AfterCommit(func() { *ready = true })
+	tx.AfterCommit(func() { *made = gen })
 	return nil
 }
 
@@ -174,10 +178,10 @@ func Queue(tx *writer.Tx, m Mail) (int64, error) {
 	return res.LastInsertId()
 }
 
-// bare returns the address of to without a name. One that does not parse
-// stays as it is: the send refuses it, and List shows why.
+// bare returns the address of to without a name, its domain in ASCII. One
+// that a send refuses stays as it is, and List shows why.
 func bare(to string) string {
-	if a, err := netmail.ParseAddress(to); err == nil {
+	if a, err := mailaddr.Parse(to); err == nil {
 		return a.Address
 	}
 	return to

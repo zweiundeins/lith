@@ -382,6 +382,14 @@ func (t *Tx) Savepoint(fn func(*Tx) error) error
 
 Savepoint runs fn in a nested savepoint. If fn returns an error or panics, its changes are rolled back, the topics it touched, the functions it registered and the values it published are dropped, and its error is returned: the command can go on.
 
+#### func (*Tx) SchemaGen {#Tx.SchemaGen}
+
+```go
+func (t *Tx) SchemaGen() int
+```
+
+SchemaGen changes with every Exclusive, which may have dropped or altered any table. What a package keeps in Local about the schema, such as that its tables exist, holds for the SchemaGen it was found under.
+
 #### func (*Tx) SetLocal {#Tx.SetLocal}
 
 ```go

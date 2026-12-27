@@ -88,7 +88,13 @@ func (d *Deferred) Unwrap() error { return d.Err }
 // Unconfirmed wraps the error of a mail that was sent in full, but whose
 // answer did not arrive in time: the server may have it, and a retry may deliver a
 // second copy.
-type Unconfirmed struct{ Err error }
+type Unconfirmed struct {
+	Err error
+	// HungUp is set if the server closed the connection instead of
+	// answering. It should not have the mail then (RFC 5321), but a proxy
+	// that runs out of patience before the server does looks the same.
+	HungUp bool
+}
 
 func (u *Unconfirmed) Error() string { return u.Err.Error() }
 

@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/zweiundeins/lith/internal/mailaddr"
 )
 
 // compose writes m in UTF-8 with CRLF line ends, and returns the bare
@@ -20,12 +22,9 @@ import (
 // in a multipart/related beside them. With files, all of that is the first
 // part of a multipart/mixed and each file a part after it.
 func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt string, err error) {
-	to, err := mail.ParseAddress(m.To)
+	to, err := mailaddr.Parse(m.To)
 	if err != nil {
 		return nil, "", fmt.Errorf("mail: recipient: %w", err)
-	}
-	if !addrSpec(to.Address) {
-		return nil, "", fmt.Errorf("mail: recipient: %q has a character that SMTP would need quoted", to.Address)
 	}
 	id := m.ID
 	if id == "" {
@@ -40,7 +39,7 @@ func compose(from mail.Address, m Message, at time.Time) (msg []byte, rcpt strin
 		{"Auto-Submitted", "auto-generated"},
 	}
 	if m.ReplyTo != "" {
-		r, err := mail.ParseAddress(m.ReplyTo)
+		r, err := mailaddr.Parse(m.ReplyTo)
 		if err != nil {
 			return nil, "", fmt.Errorf("mail: reply-to: %w", err)
 		}
@@ -99,16 +98,6 @@ func checked(msg []byte, rcpt string) ([]byte, string, error) {
 		}
 	}
 	return msg, rcpt, nil
-}
-
-// addrSpec reports whether a may stand between the angle brackets of MAIL
-// and RCPT as it is. An address that needs quoting may not: ParseAddress has
-// taken its quotes off.
-func addrSpec(a string) bool {
-	at := strings.LastIndexByte(a, '@')
-	return at > 0 && at < len(a)-1 && !strings.ContainsFunc(a, func(r rune) bool {
-		return r <= ' ' || r == 0x7f || strings.ContainsRune("<>\"\\,;:()", r)
-	})
 }
 
 // visible reports whether s is not empty and all printable ASCII without

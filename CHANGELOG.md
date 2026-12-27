@@ -12,6 +12,14 @@ To change in an app made from the template:
 And:
 
 - The template, the guides' example and the site's guestbook keep what was typed early.
+- `mail`: an address with quotes, `%` or `!` before the `@` is refused. A mail server for the domain after the `@` could have passed the mail on to the address inside, which matters to an app that trusts a domain.
+- `mail`: an umlaut domain (`ada@müller.ch`) is sent to, and stored by the outbox, in its `xn--` form.
+- `mail`: `SMTP` greets the server with the connection's address when the host name is no full domain name, as in a container, which many servers refuse. `SMTP.Hello` sets a name.
+- `mail`: a server that hangs up instead of answering a finished mail is an `Unconfirmed` with `HungUp` set, and the outbox tries such a mail eight times over 63 hours, not 42 times.
+- `mail`: the password stays out of an `SMTP` written as JSON, and with it an `SMTP` no longer survives a round trip through JSON.
+- `mail/outbox`: a mail whose attempts each end the process is given up after `GiveUp`, with growing waits, instead of restarting the app every five minutes.
+- `mail/outbox`: old mails that cannot be deleted, such as those another table refers to, no longer stop the queue.
+- `writer`: `Tx.SchemaGen` changes with each `Exclusive`. `mail/outbox` and `events` make their tables again after one that dropped them.
 
 ## v0.6.1 (2026-12-26)
 

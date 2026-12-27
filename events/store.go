@@ -203,11 +203,12 @@ type local struct {
 	broken map[string]error
 	log    *slog.Logger // the runner's, nil without one
 
-	ready bool            // the tables exist, committed
-	live  map[string]bool // inline projectors that run, by name; nil until known
-	gen   int             // counts the changes of live
-	wake  map[string]func()
-	heads *heads // the runner's, nil without one
+	ready  bool            // the tables exist, committed
+	schema int             // the Tx.SchemaGen that ready, live and marks were found under
+	live   map[string]bool // inline projectors that run, by name; nil until known
+	gen    int             // counts the changes of live
+	wake   map[string]func()
+	heads  *heads // the runner's, nil without one
 
 	marks map[markKey]mark // cut's Since lookups, committed
 }
@@ -236,9 +237,11 @@ func (l *local) forget() {
 	l.gen++
 }
 
-// tables creates the module's tables, the first time on each writer.
+// tables creates the module's tables, the first time on each writer and
+// after an Exclusive, which may have dropped them, or changed what is in them.
 func (st *Store) tables(tx *writer.Tx, l *local) error {
-	if l.ready {
+	gen := tx.SchemaGen()
+	if l.ready && l.schema == gen {
 		return nil
 	}
 	for _, q := range schema {
@@ -246,7 +249,16 @@ func (st *Store) tables(tx *writer.Tx, l *local) error {
 			return fmt.Errorf("events: create the tables: %w", err)
 		}
 	}
-	tx.AfterCommit(func() { l.ready = true })
+	if l.schema != gen {
+		l.forget()
+		clear(l.marks)
+		if l.heads != nil {
+			if err := l.heads.read(tx); err != nil {
+				return err
+			}
+		}
+	}
+	tx.AfterCommit(func() { l.ready, l.schema = true, gen })
 	return nil
 }
 

@@ -218,6 +218,14 @@ func (t *Tx) SetLocal(key, value any) {
 	t.w.locals[key] = value
 }
 
+// SchemaGen changes with every Exclusive, which may have dropped or altered
+// any table. What a package keeps in Local about the schema, such as that
+// its tables exist, holds for the SchemaGen it was found under.
+func (t *Tx) SchemaGen() int {
+	t.live()
+	return t.w.schemaGen
+}
+
 func (t *Tx) live() {
 	if t.done {
 		panic("writer: Tx used after its command returned")
