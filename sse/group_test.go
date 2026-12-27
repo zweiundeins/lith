@@ -701,6 +701,40 @@ func TestGroupEndsWhileItWaits(t *testing.T) {
 	}
 }
 
+// A stream in step whose own write waits for a slot when the server ends it
+// ends its body too, although its new encoder has nothing to write.
+func TestGroupEndsWhileItsOwnWriteWaits(t *testing.T) {
+	o := Options{Compress: make(chan struct{}, 1)}
+	g := share.New(o, 1, 100)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	rec := newRecorder()
+	s, err := Open(rec, request(ctx, Zstd), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		writeFrame(t, s, g, i, table(5, i))
+	}
+	if !s.open {
+		t.Fatal("the stream doesn't share")
+	}
+	o.Compress <- struct{}{}
+	time.AfterFunc(20*time.Millisecond, func() { cancel(shutdown.ErrShutdown) })
+	if err := s.Write(Comment("own")); !errors.Is(err, shutdown.ErrShutdown) {
+		t.Fatalf("a write that waits as the server ends the stream: %v", err)
+	}
+	<-o.Compress
+	if err := s.Close(); err != nil {
+		t.Errorf("the end: %v", err)
+	}
+	d, _ := zstd.NewReader(bytes.NewReader(rec.body.Bytes()), zstd.WithDecoderConcurrency(1))
+	defer d.Close()
+	got, err := io.ReadAll(d)
+	if want := string(table(5, 1)) + string(table(5, 2)); err != nil || string(got) != want {
+		t.Errorf("the body ends with %v after %d of %d bytes", err, len(got), len(want))
+	}
+}
+
 // A stream that has yet to get a frame of the view sends no heartbeat past
 // it: it leaves one out, then sends its own.
 func TestGroupHeartbeatBehindAFrame(t *testing.T) {
