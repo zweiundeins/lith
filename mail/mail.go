@@ -42,14 +42,14 @@ type Message struct {
 type Inline struct {
 	CID  string // without the angle brackets
 	Type string // "image/png"
-	Data []byte
+	Data []byte // not empty, or Send refuses the mail
 }
 
 // File is an attachment.
 type File struct {
 	Name string // the file name the client shows
 	Type string // "application/pdf"
-	Data []byte
+	Data []byte // not empty, or Send refuses the mail
 }
 
 // A Sender delivers a message. How it fails tells a queue what to do next:
