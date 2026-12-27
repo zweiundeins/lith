@@ -157,7 +157,7 @@ func (c *asOfClient) LTXFiles(ctx context.Context, level int, seek ltx.TXID, use
 	prefix := s3KeyPrefix(c.root, level)
 	cutoff := c.m.cfg.AsOf.Truncate(time.Second)
 	states := map[txRange]keyState{}
-	replaced := map[txRange]bool{}
+	replaced := map[txRange]bool{} // true when the sizes differ too
 	add := func(key *string, at *time.Time, s keyState) {
 		s.at = aws.ToTime(at)
 		minTXID, maxTXID, err := ltx.ParseFilename(strings.TrimPrefix(aws.ToString(key), prefix))
@@ -167,7 +167,7 @@ func (c *asOfClient) LTXFiles(ctx context.Context, level int, seek ltx.TXID, use
 		file := txRange{minTXID, maxTXID}
 		old, seen := states[file]
 		if seen && !old.deleted && !s.deleted && old.etag != s.etag {
-			replaced[file] = true
+			replaced[file] = replaced[file] || old.size != s.size
 		}
 		if !seen || old.before(s) {
 			states[file] = s
@@ -189,8 +189,18 @@ func (c *asOfClient) LTXFiles(ctx context.Context, level int, seek ltx.TXID, use
 	if err != nil {
 		return nil, err
 	}
-	if len(replaced) > 0 {
-		c.log.Warn("backup: objects had been replaced by other content before AsOf, as after a purge, or by an attacker if AsOf is too late", "replica", c.root, "level", level, "objects", len(replaced))
+	other := 0
+	for _, differs := range replaced {
+		if differs {
+			other++
+		}
+	}
+	if other > 0 {
+		c.log.Warn("backup: objects had been replaced by other content before AsOf, as after a purge, or by an attacker if AsOf is too late", "replica", c.root, "level", level, "objects", other)
+	}
+	if same := len(replaced) - other; same > 0 {
+		// Under SSE-KMS an ETag is no digest of the content.
+		c.log.Warn("backup: objects had been written again with the same size and another ETag before AsOf: a repeated upload if the bucket encrypts with KMS keys, else other content, as by an attacker if AsOf is too late", "replica", c.root, "level", level, "objects", same)
 	}
 
 	infos := make([]*ltx.FileInfo, 0, len(states))
@@ -269,7 +279,9 @@ func (c *asOfClient) OpenLTXFile(ctx context.Context, level int, minTXID, maxTXI
 		rng += fmt.Sprint(offset + size - 1)
 	}
 	out, err := api.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.m.cfg.Bucket), Key: key, VersionId: id, Range: aws.String(rng)})
-	if err != nil {
+	if code := errorCode(err); code == "NoSuchKey" || code == "NoSuchVersion" {
+		return nil, fmt.Errorf("get %s version %s: %w: %w", *key, *id, os.ErrNotExist, err)
+	} else if err != nil {
 		return nil, fmt.Errorf("get %s version %s: %w", *key, *id, err)
 	}
 	return out.Body, nil
@@ -316,7 +328,7 @@ func (m *Manager) warnIfEmptied(ctx context.Context, name string) {
 	}
 	for _, level := range []int{litestream.SnapshotLevel, 0} {
 		var newest time.Time
-		pages := 0
+		pages, more := 0, false
 		in := &s3.ListObjectVersionsInput{Bucket: aws.String(m.cfg.Bucket), Prefix: aws.String(s3KeyPrefix(path.Join(m.cfg.Prefix, name), level))}
 		err := listVersions(ctx, api, in, func(out *s3.ListObjectVersionsOutput) bool {
 			for _, v := range out.Versions {
@@ -325,15 +337,20 @@ func (m *Manager) warnIfEmptied(ctx context.Context, name string) {
 				}
 			}
 			pages++
-			return newest.IsZero() && pages < emptiedPages
+			more = aws.ToBool(out.IsTruncated)
+			return pages < emptiedPages
 		})
-		if err != nil {
+		if err != nil && newest.IsZero() {
 			m.log.Debug("backup: cannot look for old versions of an empty replica", "replica", name, "error", err)
 			return
 		}
 		if !newest.IsZero() {
+			from := "version_from"
+			if more {
+				from = "version_from_or_later" // the newest versions are listed last
+			}
 			m.log.Warn("backup: there is nothing to restore, but the bucket still holds old versions of this replica: it was purged, or someone deleted it. The app starts with an empty database. If nobody purged it, stop the app and restore with Config.AsOf",
-				"replica", name, "version_from", newest.UTC().Format(time.RFC3339))
+				"replica", name, from, newest.UTC().Format(time.RFC3339))
 			return
 		}
 	}

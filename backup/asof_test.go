@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -766,5 +767,110 @@ func TestAsOfClientStalls(t *testing.T) {
 	cfg := Config{Bucket: "b", Endpoint: srv.URL, Region: "us-east-1", AsOf: time.Now().Add(-time.Hour)}
 	if c := rawS3(t, newWith(t, cfg)).Options().HTTPClient.(*http.Client); c.Timeout != 0 {
 		t.Errorf("the client of AsOf cuts a request off after %v, want no limit", c.Timeout)
+	}
+}
+
+// Two versions of one size with other ETags may be one upload sent twice, as
+// ETags are no digests under SSE-KMS: the warning says so.
+func TestAsOfWarnsOfVersionsOfOneSize(t *testing.T) {
+	t.Parallel()
+	b := newVersionedS3(t, nil)
+	m := newWith(t, b.cfg)
+	db, detach := replicated(t, m, "app", filepath.Join(t.TempDir(), "app.db"))
+	syncEach(t, m, "app", db, `INSERT INTO notes (body) VALUES ('a')`)
+	shutdown(t, db, detach)
+	c := rawS3(t, m)
+	seg := levelFiles(t, m.newClient("app"), 0)[0]
+	key := s3KeyPrefix("p/app", 0) + ltx.FormatFilename(seg.MinTXID, seg.MaxTXID)
+	b.tick()
+	warned := func(size int64) (same, other int) {
+		t.Helper()
+		put(t, c, "lith", key, make([]byte, size))
+		b.tick()
+		cfg := b.cfg
+		cfg.AsOf = put(t, c, "lith", "clock", []byte("x"))
+		again, replaced := &messages{prefix: "backup: objects had been written again"}, &messages{prefix: "backup: objects had been replaced"}
+		for _, log := range []*messages{again, replaced} {
+			cfg.Logger = slog.New(log)
+			levelFiles(t, newWith(t, cfg).newClient("app"), 0)
+		}
+		return len(again.levels()), len(replaced.levels())
+	}
+	if same, other := warned(seg.Size); same != 1 || other != 0 {
+		t.Errorf("one size: %d and %d warnings, want 1 and 0", same, other)
+	}
+	if same, other := warned(seg.Size + 1); same != 0 || other != 1 {
+		t.Errorf("another size: %d and %d warnings, want 0 and 1", same, other)
+	}
+}
+
+// version_from is the newest version left, which a listing by position has
+// at its end, or says that there may be newer ones.
+func TestEmptiedReplicaNamesItsNewestVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pages int
+		key   string
+		page  int // whose version it names
+	}{{1, "version_from", 1}, {3, "version_from", 3}, {emptiedPages + 2, "version_from_or_later", emptiedPages}} {
+		at := func(page int) string {
+			return time.Date(2026, 1, page, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			w.Header().Set("Content-Type", "application/xml")
+			if !q.Has("versions") {
+				_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+				return
+			}
+			if !strings.Contains(q.Get("prefix"), "/0000/") {
+				_, _ = io.WriteString(w, `<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>`)
+				return
+			}
+			page := 1
+			_, _ = fmt.Sscan(q.Get("key-marker"), &page)
+			fmt.Fprintf(w, `<ListVersionsResult><IsTruncated>%v</IsTruncated><NextKeyMarker>%d</NextKeyMarker><Version><Key>k</Key><VersionId>v</VersionId><LastModified>%s</LastModified></Version></ListVersionsResult>`,
+				page < tc.pages, page+1, at(page))
+		}))
+		msgs := &messages{prefix: emptiedMsg}
+		m := newWith(t, Config{Bucket: "lith", Endpoint: srv.URL, Region: "us-east-1", ForcePathStyle: true, AccessKeyID: "test", SecretAccessKey: "test", Logger: slog.New(msgs)})
+		m.warnIfEmptied(bg, "app")
+		srv.Close()
+		if len(msgs.got) != 1 {
+			t.Fatalf("%d pages: %d warnings, want one", tc.pages, len(msgs.got))
+		}
+		found := false
+		msgs.got[0].Attrs(func(a slog.Attr) bool {
+			found = found || a.Key == tc.key && a.Value.String() == at(tc.page)
+			return true
+		})
+		if !found {
+			t.Errorf("%d pages: no %s=%s in %v", tc.pages, tc.key, at(tc.page), msgs.got[0])
+		}
+	}
+}
+
+// A version gone since it was listed is a missing file to Litestream.
+func TestAsOfOpenOfAGoneVersion(t *testing.T) {
+	t.Parallel()
+	b := newVersionedS3(t, nil)
+	m := newWith(t, b.cfg)
+	db, detach := replicated(t, m, "app", filepath.Join(t.TempDir(), "app.db"))
+	shutdown(t, db, detach)
+	b.tick()
+	c := rawS3(t, m)
+	cfg := b.cfg
+	cfg.AsOf = put(t, c, "lith", "clock", []byte("x"))
+	client := newWith(t, cfg).newClient("app")
+	snap := levelFiles(t, client, litestream.SnapshotLevel)[0]
+	key := s3KeyPrefix("p/app", litestream.SnapshotLevel) + ltx.FormatFilename(snap.MinTXID, snap.MaxTXID)
+	for _, v := range versionsOf(t, c, "lith", key) {
+		if _, err := c.DeleteObject(bg, &s3.DeleteObjectInput{Bucket: aws.String("lith"), Key: aws.String(key), VersionId: aws.String(v.id)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := client.OpenLTXFile(bg, snap.Level, snap.MinTXID, snap.MaxTXID, 0, 0)
+	if !errors.Is(err, os.ErrNotExist) || errorCode(err) == "" {
+		t.Errorf("OpenLTXFile = %v, want os.ErrNotExist with S3's code", err)
 	}
 }
