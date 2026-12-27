@@ -1276,6 +1276,12 @@ func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message,
   `w.Close()`.
 - A mail can go out twice after a crash (the same Message-ID); never put
   anything in it that must happen once.
+- A server that hangs up after the mail gets it up to eight times over 63
+  hours. A proxy in front of it needs a longer timeout than the server.
+- `SMTP.Hello` sets the greeting's name; without it, the host's full domain
+  name, else the connection's address.
+- A column that refers to `lith_mail` needs `ON DELETE SET NULL` or
+  `CASCADE`, or old mails are never deleted.
 - `Urgent` for a person who waits (the sign-in), `Secret` for a row with a
   link that signs in, `Expires` for both. `Secret` wipes the row, not the
   file's free pages, the WAL or the replica, so the link itself must run out. To keep a token out of the
