@@ -16,7 +16,7 @@ These pages are generated from the Go doc comments of lith's packages, at the co
 | [events](/docs/reference/events) | Keeps an event log in the app's SQLite database: typed streams of events, deciders that decide from each stream's own state, and projectors that keep read models current. |
 | [events/eventstest](/docs/reference/events-eventstest) | Tests deciders as given, when, then: the events a stream holds, a command, and the events or the error the command should cause. |
 | [live](/docs/reference/live) | Renders views from the database and streams them to pages: view = f(state). |
-| [sse](/docs/reference/sse) | Writes Datastar server-sent events through a compressor of its own per stream. |
+| [sse](/docs/reference/sse) | Writes Datastar server-sent events to compressed streams. |
 | [edge](/docs/reference/edge) | What the apps do at the request edge, before a handler runs and after it has written. |
 | [datastar](/docs/reference/datastar) | Holds two builds of Datastar, each one minified ES module: the plain upstream release, which lith's template serves, and Starbase's patched build with Rocket, which lith's site and pages with Starbase components serve. |
 | [tenant](/docs/reference/tenant) | Keeps one open value per key, usually a SQLite database per account. |

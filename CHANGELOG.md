@@ -6,14 +6,14 @@ Until 1.0, a minor release may change the API; its entry says what to change in 
 
 To change in an app made from the template:
 
-- Take the signals of your inputs and textareas (`_name: '', _message: ''`) out of the page's `data-signals`: `data-bind` makes them from the fields. Declared there, they overwrite what someone typed before Datastar ran, which happens on a slow link. Where the page keeps `_dirty`, start it from the fields, as the template's `typedEarly` does.
+- Take the signals of your text fields and textareas (`_name: '', _message: ''`) out of the page's `data-signals`: `data-bind` makes them from the fields, as long as no expression before the field reads the signal. Declared there, they overwrite what someone typed before Datastar ran, which happens on a slow link. Declare a number field's signal from the field, `_age: document.getElementById('age').value`, since `data-bind` makes 0 of an empty one. Where the page keeps `_dirty`, start it with the template's `typedEarly`, which covers every kind of field.
 - Add `request>headers>Tab-Id delete` and `request>headers>Page-Path delete` to the `fields` of the log filter in the app's Caddy block: the access log hashed the tab id in the address but kept it in a header. If an address of yours holds a secret, such as a sign-in link's token, filter `request>uri` and `request>headers>Referer` too, and the path in the app's own log.
 
 And:
 
 - The template, the guides' example and the site's guestbook keep what was typed early.
 - `mail`: an address with quotes, `%` or `!` before the `@` is refused. A mail server for the domain after the `@` could have passed the mail on to the address inside, which matters to an app that trusts a domain.
-- `mail`: an umlaut domain (`ada@müller.ch`) is sent to, and stored by the outbox, in its `xn--` form.
+- `mail`: a domain with an umlaut is sent to, and stored by the outbox, in its `xn--` form.
 - `mail`: `SMTP` greets the server with the connection's address when the host name is no full domain name, as in a container, which many servers refuse. `SMTP.Hello` sets a name.
 - `mail`: a server that hangs up instead of answering a finished mail is an `Unconfirmed` with `HungUp` set, and the outbox tries such a mail eight times over 63 hours, not 42 times.
 - `mail`: the password stays out of an `SMTP` written as JSON, and with it an `SMTP` no longer survives a round trip through JSON.
@@ -42,6 +42,10 @@ And:
 - `dbmetrics`: over a driver that cannot validate or reset its connections, a connection whose transaction's context ended is closed, not used again. modernc.org/sqlite can do both.
 - `prom`, the dashboard: the texts on the streams' budget say that shared encoders count in `frames_bytes`, and that the streams sharing one show as `zstd asleep`.
 - `sse`: the encoder that streams share keeps its window when the budget is full, instead of falling to the smallest or closing, takes a larger one once room frees up, and keeps the window its other frames need after one frame larger than any window.
+- `sse`: streams whose shared encoder the budget closed share one again as soon as there is room, not after 100 frames alone, and an encoder that panics keeps neither its `Compress` slot nor its room in the budget.
+- `sse`: a write to a stalled client that starts just as the hub stops, or as a newer stream replaces it, ends after 250 ms, not after `WriteTimeout`.
+- `live`: a stream that stops watching a view is no longer silent for up to two heartbeats, and no longer costs the view's other streams frames without history.
+- The recipe for a shared database beside the accounts is tested code now, and escapes the plan's name in its HTML. If you copied `PlanView` for a text that customers choose, add `html.EscapeString`.
 - The guide on one database per account says to record an erasure and to call `Erase` again for the recorded keys at every start: a denial ends with the process, and a late relay row could bring an erased account back as an empty database. Check your app if it follows that recipe.
 - `writer`: `Tx.SchemaGen` changes with each `Exclusive`. `mail/outbox` and `events` make their tables again after one that dropped them.
 

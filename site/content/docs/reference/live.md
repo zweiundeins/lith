@@ -365,7 +365,7 @@ RoundTrip notes a round trip the page of the open stream with the ID measured, s
 func (h *Hub) Run(ctx context.Context) error
 ```
 
-Run renders views until ctx ends. Then it ends every stream: a write under way fails at once, and any other stream ends its response cleanly, compressed stream and all, within its write timeout. Run returns nil when its workers are done; shutdown never waits for a stream. It returns an error only when it cannot start.
+Run renders views until ctx ends. Then it ends every stream: a write under way has 250 ms to finish, and the end of the response, compressed stream and all, 250 ms to go out, or the client loses its stream. Run returns nil when its workers are done; shutdown never waits for a stream. It returns an error only when it cannot start.
 
 #### func (*Hub) Seq {#Hub.Seq}
 
