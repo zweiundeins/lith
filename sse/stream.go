@@ -580,12 +580,8 @@ func (s *Stream) send(chunks ...[]byte) error {
 // deadline, which it clears afterwards: HTTP/2 resets a stream when its
 // deadline passes, even while nothing is being written.
 func (s *Stream) transmit(chunks ...[]byte) error {
-	timeout := s.opt.WriteTimeout
-	if s.byServer() {
-		timeout = min(timeout, endTimeout)
-	}
-	due := time.Now().Add(timeout)
-	if err := s.start(due); err != nil {
+	due, timeout, err := s.start()
+	if err != nil {
 		return s.fail(err)
 	}
 	for _, c := range chunks {
@@ -604,21 +600,24 @@ func (s *Stream) transmit(chunks ...[]byte) error {
 	return nil
 }
 
-// start sets the deadline of a write that begins. Once the request's
-// context has ended it refuses, unless the server ends the stream: a write
-// that passed its own check before that goes out, within endTimeout, and so
-// does the end frame that follows it.
-func (s *Stream) start(due time.Time) error {
-	s.mu.Lock()
+// start sets the deadline of a write that begins, endTimeout when the server
+// ends the stream; once its context has ended otherwise, it refuses.
+func (s *Stream) start() (due time.Time, timeout time.Duration, err error) {
+	s.mu.Lock() // an end after the checks finds writing set, in abort
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil && !s.byServer() {
-		return context.Cause(s.ctx)
+	timeout = s.opt.WriteTimeout
+	if s.ctx.Err() != nil {
+		if !s.byServer() {
+			return due, timeout, context.Cause(s.ctx)
+		}
+		timeout = min(timeout, endTimeout)
 	}
+	due = time.Now().Add(timeout)
 	if err := s.deadline(due); err != nil {
-		return err
+		return due, timeout, err
 	}
 	s.writing, s.due = true, due
-	return nil
+	return due, timeout, nil
 }
 
 // finish ends a write that failed with err, or else clears its deadline,
