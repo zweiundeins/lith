@@ -218,6 +218,9 @@ func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message,
 	var open bool
 	err := q.QueryRowContext(ctx, `SELECT name, EXISTS (SELECT 1 FROM invites WHERE board = b.id AND email = ?) FROM boards b WHERE id = ?`,
 		c.Email, c.Board).Scan(&name, &open)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mail.Message{}, outbox.Skip("the board was deleted")
+	}
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -241,7 +244,7 @@ if err != nil {
 return box.Run(ctx)
 ```
 
-- **Failures.** A mail that fails is tried again after a minute, then after twice that, up to every two hours, for three days (`Options.GiveUp`). An unknown recipient or a mail that is too large is given up at once, and so is one for which `Render` returns a `*mail.Refused`. A refused login, a closed relay or a used-up quota is not, as the mail goes out once that is settled. After a few failures in a row the rest waits a minute. A mail whose attempts each end the process, such as a report that does not fit in memory, is given up in the same time.
+- **Failures.** A mail that fails is tried again after a minute, then after twice that, up to every two hours, for three days (`Options.GiveUp`). An unknown recipient or a mail that is too large is given up at once, and so is one for which `Render` returns a `*mail.Refused`. A refused login, a closed relay or a used-up quota is not, as the mail goes out once that is settled. After a few failures in a row the rest waits for the next look at the queue, a minute later or when a command queues another mail. A mail whose attempts each end the process, such as a report that does not fit in memory, is given up in the same time.
 - **Addresses.** An umlaut domain is stored and sent in its `xn--` form. An address with quotes, `%` or `!` before the `@` fails: a server may pass such a mail on to another domain than the one after the `@`.
 - **The greeting.** `SMTP` greets the server with the host name if that is a full domain name, else with the connection's address, as a container's name is refused by many servers. `SMTP.Hello` sets another name.
 - **Limits.** `Limits` hold mails back per hour, day and recipient, counted from the database's table, so a restart changes nothing, and tenants with a database each do not share them. The last tenth of the hour's and the day's is for `Urgent` mails: a sign-in link does not wait behind a newsletter. Give a mail that goes stale an `Expires`.

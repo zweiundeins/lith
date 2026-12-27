@@ -1262,6 +1262,9 @@ func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message,
 	var open bool
 	err := q.QueryRowContext(ctx, `SELECT name, EXISTS (SELECT 1 FROM invites WHERE board = b.id AND email = ?) FROM boards b WHERE id = ?`,
 		c.Email, c.Board).Scan(&name, &open)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mail.Message{}, outbox.Skip("the board was deleted")
+	}
 	if err != nil {
 		return mail.Message{}, err
 	}
