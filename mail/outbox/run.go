@@ -110,9 +110,9 @@ type Outbox struct {
 	tick  time.Duration // a minute, another in tests
 
 	started   atomic.Bool
-	pass      sync.Mutex // held by a flush: guards failures, noes and lastSweep
-	failures  int        // sends in a row that found no working server
-	noes      [2]int     // by urgent, sends in a row that the server answered with a no
+	pass      chan struct{} // full during a flush: guards failures, noes and lastSweep
+	failures  int           // sends in a row that found no working server
+	noes      [2]int        // by urgent, sends in a row that the server answered with a no
 	mu        sync.Mutex
 	stats     Stats
 	lastSweep time.Time
@@ -151,7 +151,7 @@ func New(db *sqlite.DB, w *writer.Writer, o Options) (*Outbox, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Outbox{db: db, w: w, o: o, grace: grace, tick: time.Minute, wake: make(chan struct{}, 1)}, nil
+	return &Outbox{db: db, w: w, o: o, grace: grace, tick: time.Minute, wake: make(chan struct{}, 1), pass: make(chan struct{}, 1)}, nil
 }
 
 // Wake has the Outbox look at the queue now. Queue does that itself: Wake is
@@ -213,11 +213,16 @@ func (b *Outbox) Run(ctx context.Context) error {
 
 // Flush sends the mails that are due and returns once nothing more can go
 // now, as Run does at each look. It is for tests and one-off commands, which
-// need no Run, and may be called beside it. A mail that fails is no error of
+// need no Run, and may be called beside it: it waits for a look under way,
+// until ctx ends. A mail that fails is no error of
 // Flush: List has its state and reason.
 func (b *Outbox) Flush(ctx context.Context) error {
-	b.pass.Lock()
-	defer b.pass.Unlock()
+	select {
+	case b.pass <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-b.pass }()
 	b.failures, b.noes = 0, [2]int{}
 	for ctx.Err() == nil {
 		more, err := b.step(ctx)

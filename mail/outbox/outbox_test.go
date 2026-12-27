@@ -1267,3 +1267,25 @@ func TestNothingDropped(t *testing.T) {
 		t.Errorf("%d dropped", n)
 	}
 }
+
+// TestFlushContext: a Flush that waits for another ends with its context.
+func TestFlushContext(t *testing.T) {
+	e := setup(t, Options{})
+	sending, answer := make(chan struct{}), make(chan struct{})
+	e.send = func(context.Context, mail.Message) error { close(sending); <-answer; return nil }
+	e.queue(Mail{})
+	done := make(chan error)
+	go func() { done <- e.b.Flush(context.Background()) }()
+	<-sending
+	late := time.AfterFunc(2*time.Second, func() { close(answer) })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := e.b.Flush(ctx); !errors.Is(err, context.DeadlineExceeded) || !late.Stop() {
+		t.Errorf("not at its deadline: %v", err)
+	} else {
+		close(answer)
+	}
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
