@@ -473,6 +473,9 @@ func MetaPath(dbPath string) string {
 // file. Leave the Litestream directory (MetaPath) in place: the next Attach
 // uploads the restored file as a full image.
 //
+// It fails when the replica holds WAL segments but no full image, since that
+// is no new database.
+//
 // When there is nothing to restore but an S3 bucket still holds old versions
 // under name, it logs a warning and returns nil: the replica was purged, or
 // someone deleted it (see Config.AsOf). A key that may not list versions
@@ -515,7 +518,8 @@ func (m *Manager) Restore(ctx context.Context, name, out string) error {
 // out, which must not exist yet. Any moment inside the retention window is
 // reachable, not only snapshots. A time before the oldest retained point
 // gives ErrNothingToRestore; check it against RestoreWindow for a clearer
-// message. When out then takes a database's place, leave the Litestream
+// message. It fails for a time around which the server's clock was set back,
+// since the segments' dates then name two states. When out then takes a database's place, leave the Litestream
 // directory there (see the package doc).
 func (m *Manager) RestoreAt(ctx context.Context, name, out string, at time.Time) error {
 	if !m.enabled {
@@ -712,6 +716,7 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 	if err := m.resetForeignState(ctx, name, db); err != nil {
 		return nil, fmt.Errorf("backup: attach %s: compare the local files with the replica: %w", name, err)
 	}
+	m.logUpgrade(name, db)
 	if err := db.Open(); err != nil {
 		return nil, fmt.Errorf("backup: attach %s: %w", name, err)
 	}
@@ -738,6 +743,24 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 		once.Do(func() { derr = m.detach(ctx, name, a) })
 		return derr
 	}, nil
+}
+
+// logUpgrade says before the first sync that it uploads the whole database:
+// Litestream v0.5.21 goes on from the WAL only with a checksum beside the
+// segments, which no version before wrote.
+func (m *Manager) logUpgrade(name string, db *litestream.DB) {
+	if local, err := listLocal(db); err != nil || len(local.files) == 0 {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(db.LTXDir(), "wal-checksum")); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var size int64
+	if fi, err := os.Stat(db.Path()); err == nil {
+		size = fi.Size()
+	}
+	m.log.Info("backup: the first sync uploads the whole database, once after the upgrade from Litestream v0.5.20 or older; Attach waits for it",
+		"replica", name, "bytes", size)
 }
 
 // snapshotAfterAttach writes a snapshot when one is due, under the lock that

@@ -25,6 +25,10 @@ And:
 - `mail`: the password stays out of an `SMTP` written as JSON, and with it an `SMTP` no longer survives a round trip through JSON.
 - `mail/outbox`: a mail whose attempts each end the process is given up after `GiveUp`, with growing waits, instead of restarting the app every five minutes.
 - `mail/outbox`: old mails that cannot be deleted, such as those another table refers to, no longer stop the queue.
+- `backup`: the first start with `backup/v0.3.12` or later uploads every database once in full, which its entry (v0.5.14) did not say, and `Attach` waits for it. It is now logged with the size before it starts. If you still run an older one, raise `HEALTH_TIMEOUT` in the deploy script for that deploy, or a large database makes it time out and go back.
+- `backup`: `RestoreIfMissing` and `Restore` fail when the replica holds WAL segments but no full image. They took it for a new database, and the app started empty.
+- `backup`: `RestoreAt` fails for a moment around which the server's clock was set back, instead of returning an older state.
+- `backup`: a restart right after the first sync goes on with its history on a storage provider that lists new objects late, instead of starting over from a full image.
 - `writer`: `Tx.SchemaGen` changes with each `Exclusive`. `mail/outbox` and `events` make their tables again after one that dropped them.
 
 ## v0.6.1 (2026-12-26)

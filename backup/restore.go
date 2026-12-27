@@ -67,9 +67,12 @@ func (m *Manager) restoreTo(ctx context.Context, client litestream.ReplicaClient
 	// exact times of the object metadata: a listing of S3 has whole seconds.
 	plan, err := litestream.CalcRestorePlan(ctx, client, 0, at, m.log)
 	if errors.Is(err, litestream.ErrNoSnapshots) || errors.Is(err, litestream.ErrTxNotAvailable) {
-		return st, ErrNothingToRestore
+		return st, nothingToRestore(ctx, client, at)
 	} else if err != nil {
 		return st, fmt.Errorf("cannot calc restore plan: %w", err)
+	}
+	if err := checkDates(ctx, client, plan, at); err != nil {
+		return st, err
 	}
 	st.files = len(plan)
 	for _, info := range plan {
@@ -152,6 +155,56 @@ func (m *Manager) restoreTo(ctx context.Context, client litestream.ReplicaClient
 		st.bytes = fi.Size()
 	}
 	return st, nil
+}
+
+// nothingToRestore is ErrNothingToRestore, unless the replica lost its full
+// images and still holds WAL segments: that is no new database, and one that
+// starts empty in its place would replace what is left.
+func nothingToRestore(ctx context.Context, client litestream.ReplicaClient, at time.Time) error {
+	if !at.IsZero() {
+		return ErrNothingToRestore
+	}
+	itr, err := client.LTXFiles(ctx, 0, 0, false)
+	if err != nil {
+		return fmt.Errorf("list the WAL segments: %w", err)
+	}
+	some := itr.Next()
+	if err := errors.Join(itr.Err(), itr.Close()); err != nil {
+		return fmt.Errorf("list the WAL segments: %w", err)
+	}
+	if some {
+		return errors.New("the replica holds WAL segments but no full image they start from")
+	}
+	return ErrNothingToRestore
+}
+
+// checkDates fails when a segment after the plan is dated before at: the
+// server's clock was set back, and the plan ends before that. It reads on to
+// the first segment dated a day after at, as each date costs a request on
+// S3, so a clock set back by more than a day can go unnoticed.
+func checkDates(ctx context.Context, client litestream.ReplicaClient, plan []*ltx.FileInfo, at time.Time) error {
+	if at.IsZero() {
+		return nil
+	}
+	end := plan[len(plan)-1].MaxTXID
+	itr, err := client.LTXFiles(ctx, 0, end+1, true)
+	if err != nil {
+		return fmt.Errorf("list the WAL segments: %w", err)
+	}
+	for err == nil && itr.Next() {
+		info := itr.Item()
+		if info.MinTXID <= end {
+			continue
+		}
+		if info.CreatedAt.After(at.Add(24 * time.Hour)) {
+			break
+		}
+		if info.CreatedAt.Before(at) {
+			err = fmt.Errorf("the replica's dates around %s are out of order, as after the server's clock was set back: pick a moment before or after that",
+				at.UTC().Format(time.RFC3339))
+		}
+	}
+	return errors.Join(err, itr.Err(), itr.Close())
 }
 
 // restoreLitestream is litestream's own restore, for a replica with v0.3.x

@@ -92,7 +92,25 @@ func (l localFiles) followedBy(ctx context.Context, db *litestream.DB) (bool, er
 	}
 	// Nothing shared: the files the replica has are trimmed here, and the
 	// next one it needs must be here.
-	return l.first <= top+1, nil
+	if l.first <= top+1 {
+		return true, nil
+	}
+	// Some providers list a new object only seconds later, but serve it at
+	// once.
+	name := db.LTXPath(0, l.first, l.oldest)
+	fi, err := os.Stat(name)
+	if err != nil {
+		return false, err
+	}
+	same, err := sameLTXFile(ctx, client, &ltx.FileInfo{MinTXID: l.first, MaxTXID: l.oldest, Size: fi.Size()}, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if same {
+		// Litestream would take its position from the same listings.
+		db.Replica.SetPos(ltx.Pos{TXID: l.oldest})
+	}
+	return same, err
 }
 
 // compare lists a level of the replica from seek on and returns the newest

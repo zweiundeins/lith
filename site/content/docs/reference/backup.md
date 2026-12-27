@@ -336,7 +336,7 @@ Restore writes the latest state of the replica under name to out, which must not
 func (m *Manager) RestoreAt(ctx context.Context, name, out string, at time.Time) error
 ```
 
-RestoreAt writes the replica under name as of at (zero for the latest) to out, which must not exist yet. Any moment inside the retention window is reachable, not only snapshots. A time before the oldest retained point gives ErrNothingToRestore; check it against RestoreWindow for a clearer message. When out then takes a database's place, leave the Litestream directory there (see the package doc).
+RestoreAt writes the replica under name as of at (zero for the latest) to out, which must not exist yet. Any moment inside the retention window is reachable, not only snapshots. A time before the oldest retained point gives ErrNothingToRestore; check it against RestoreWindow for a clearer message. It fails for a time around which the server's clock was set back, since the segments' dates then name two states. When out then takes a database's place, leave the Litestream directory there (see the package doc).
 
 #### func (*Manager) RestoreIfMissing {#Manager.RestoreIfMissing}
 
@@ -345,6 +345,8 @@ func (m *Manager) RestoreIfMissing(ctx context.Context, name, dbPath string) err
 ```
 
 RestoreIfMissing restores the replica under name to dbPath when no file is there: a first boot on a fresh disk, or recovery after losing one. It does nothing when the Manager is disabled, the file exists, or nothing was ever replicated under name. A restore that fails quick\_check is removed again. Like every restore, it first removes a -wal or -shm file left beside the missing database, which SQLite would otherwise replay into the restored file. Leave the Litestream directory (MetaPath) in place: the next Attach uploads the restored file as a full image.
+
+It fails when the replica holds WAL segments but no full image, since that is no new database.
 
 When there is nothing to restore but an S3 bucket still holds old versions under name, it logs a warning and returns nil: the replica was purged, or someone deleted it (see Config.AsOf). A key that may not list versions gets no warning. With Config.AsOf set it fails, whether or not the file exists.
 
