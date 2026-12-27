@@ -1240,3 +1240,30 @@ func TestLogWithoutAnswer(t *testing.T) {
 	}
 	e.want("List", e.entry(id).Reason, `mail: recipient: 421 "4.7.0 <ada@example.com> try again later"`)
 }
+
+// TestNothingDropped: mails queued while one is sent do not count as values
+// that a subscriber lost.
+func TestNothingDropped(t *testing.T) {
+	e := setup(t, Options{})
+	sending, answer := make(chan struct{}, 10), make(chan struct{})
+	e.send = func(context.Context, mail.Message) error { sending <- struct{}{}; <-answer; return nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- e.b.Run(ctx) }()
+	e.queue(Mail{})
+	<-sending
+	for range 3 {
+		e.queue(Mail{})
+	}
+	close(answer)
+	for range 3 {
+		<-sending
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if n := e.w.Stats().Dropped; n != 0 {
+		t.Errorf("%d dropped", n)
+	}
+}

@@ -186,7 +186,9 @@ func (b *Outbox) Run(ctx context.Context) error {
 	if !b.started.CompareAndSwap(false, true) {
 		return errors.New("outbox: Run called twice")
 	}
-	news := b.w.Subscribe[queued](ctx, 1)
+	// Values without a size take no memory, however many the channel holds.
+	// One that found it full would count as lost (writer.Stats.Dropped).
+	news := b.w.Subscribe[queued](ctx, 1<<20)
 	t := time.NewTicker(b.tick)
 	defer t.Stop()
 	for {
@@ -199,6 +201,9 @@ func (b *Outbox) Run(ctx context.Context) error {
 		case _, ok := <-news:
 			if !ok {
 				news = nil // the writer stopped
+			}
+			for len(news) > 0 {
+				<-news
 			}
 		case <-b.wake:
 		case <-t.C:
