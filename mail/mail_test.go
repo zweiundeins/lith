@@ -692,3 +692,9 @@ func TestUnsentContent(t *testing.T) {
 		t.Errorf("%T %v", err, err)
 	}
 }
+
+func TestDefaultPort(t *testing.T) {
+	if got := (SMTP{Host: "smtp.example.com", User: "ada"}).String(); got != "smtp://ada@smtp.example.com:587" {
+		t.Error(got)
+	}
+}

@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -59,7 +60,7 @@ type SMTP struct {
 
 // String names the server and the user, never the password.
 func (s SMTP) String() string {
-	return "smtp://" + s.User + "@" + net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	return "smtp://" + s.User + "@" + net.JoinHostPort(s.Host, strconv.Itoa(cmp.Or(s.Port, 587)))
 }
 
 // GoString is String, so that %#v does not print the password either.
