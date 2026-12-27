@@ -5,7 +5,9 @@
 // exec goes to an Observer and, at or above the slow threshold, to the log
 // with its SQL text, never its arguments. A query's time is the time spent in
 // the driver, in the call and in every Next, not the caller's work between
-// rows. The Prometheus Observer is the nested module dbmetrics/prom, so this
+// rows, nor the scans of a driver that scans straight into the caller's
+// variables (driver.RowsColumnScanner), as modernc.org/sqlite does. The
+// Prometheus Observer is the nested module dbmetrics/prom, so this
 // package pulls in no metrics library.
 package dbmetrics
 
@@ -129,7 +131,7 @@ func (d *wrappedDriver) Open(name string) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &conn{Conn: c, rec: d.rec}, nil
+	return d.rec.conn(c), nil
 }
 
 type connector struct {
@@ -142,7 +144,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &conn{Conn: dc, rec: c.rec}, nil
+	return c.rec.conn(dc), nil
 }
 
 func (c *connector) Driver() driver.Driver { return &wrappedDriver{base: c.base.Driver(), rec: c.rec} }
@@ -169,10 +171,36 @@ var (
 	_ driver.ConnPrepareContext = (*conn)(nil)
 	_ driver.ConnBeginTx        = (*conn)(nil)
 	_ driver.Pinger             = (*conn)(nil)
-	_ driver.Validator          = (*conn)(nil)
-	_ driver.SessionResetter    = (*conn)(nil)
 	_ driver.NamedValueChecker  = (*conn)(nil)
 )
+
+// conn wraps c. It is a Validator or a SessionResetter only when c is:
+// database/sql drops a connection that is not both after a transaction whose
+// context ended.
+func (r *recorder) conn(c driver.Conn) driver.Conn {
+	w := &conn{Conn: c, rec: r}
+	v, validates := c.(driver.Validator)
+	s, resets := c.(driver.SessionResetter)
+	switch {
+	case validates && resets:
+		return struct {
+			*conn
+			driver.Validator
+			driver.SessionResetter
+		}{w, v, s}
+	case validates:
+		return struct {
+			*conn
+			driver.Validator
+		}{w, v}
+	case resets:
+		return struct {
+			*conn
+			driver.SessionResetter
+		}{w, s}
+	}
+	return w
+}
 
 // Unwrap returns the driver's connection. Code that reaches it through
 // sql.Conn.Raw for driver-specific methods (commit hooks, FileControl) must
@@ -278,20 +306,6 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 func (c *conn) Ping(ctx context.Context) error {
 	if p, ok := c.Conn.(driver.Pinger); ok {
 		return p.Ping(ctx)
-	}
-	return nil
-}
-
-func (c *conn) IsValid() bool {
-	if v, ok := c.Conn.(driver.Validator); ok {
-		return v.IsValid()
-	}
-	return true
-}
-
-func (c *conn) ResetSession(ctx context.Context) error {
-	if r, ok := c.Conn.(driver.SessionResetter); ok {
-		return r.ResetSession(ctx)
 	}
 	return nil
 }

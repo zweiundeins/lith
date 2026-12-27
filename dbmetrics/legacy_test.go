@@ -284,3 +284,41 @@ func TestArgumentsAreConvertedAsTheDriverWould(t *testing.T) {
 		t.Errorf("the driver got %v alone and %v wrapped, want %v both times", got[0], got[1], want)
 	}
 }
+
+type validConn struct{ legacyConn }
+
+func (validConn) IsValid() bool { return true }
+
+type resetConn struct{ legacyConn }
+
+func (resetConn) ResetSession(context.Context) error { return nil }
+
+type sessionConn struct {
+	validConn
+	reset resetConn
+}
+
+func (c sessionConn) ResetSession(ctx context.Context) error { return c.reset.ResetSession(ctx) }
+
+// database/sql keeps a connection whose transaction's context ended only
+// when it can validate and reset it, so the wrapper must not claim either
+// for a driver without it.
+func TestValidatorAndResetterAreTheDrivers(t *testing.T) {
+	legacy := legacyConn{&seen{}}
+	for _, c := range []driver.Conn{legacy, validConn{legacy}, resetConn{legacy}, sessionConn{validConn: validConn{legacy}}} {
+		w, err := dbmetrics.Wrap(fakeDriver{func() driver.Conn { return c }}, dbmetrics.Options{}).Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, wantV := c.(driver.Validator)
+		_, wantR := c.(driver.SessionResetter)
+		_, v := w.(driver.Validator)
+		_, r := w.(driver.SessionResetter)
+		if v != wantV || r != wantR {
+			t.Errorf("%T wrapped: Validator %t, SessionResetter %t, want %t, %t", c, v, r, wantV, wantR)
+		}
+		if u, ok := w.(interface{ Unwrap() driver.Conn }); !ok || u.Unwrap() != c {
+			t.Errorf("%T wrapped does not unwrap", c)
+		}
+	}
+}
