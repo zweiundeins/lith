@@ -54,7 +54,7 @@ func (d *Deferred) Unwrap() error
 type File struct {
 	Name string // the file name the client shows
 	Type string // "application/pdf"
-	Data []byte
+	Data []byte // not empty, or Send refuses the mail
 }
 ```
 
@@ -66,7 +66,7 @@ File is an attachment.
 type Inline struct {
 	CID  string // without the angle brackets
 	Type string // "image/png"
-	Data []byte
+	Data []byte // not empty, or Send refuses the mail
 }
 ```
 

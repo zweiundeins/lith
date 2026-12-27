@@ -76,7 +76,7 @@ LastSent returns when a mail of key and kind last went out, as far back as Optio
 func Queue(tx *writer.Tx, m Mail) (int64, error)
 ```
 
-Queue stores m in the command's transaction and wakes the Outbox once the command has committed. It returns the mail's ID. An address that is none is no error here, where it would undo the whole command: that mail fails.
+Queue stores m in the command's transaction and wakes the Outbox once the command has committed. It returns the mail's ID. An empty To or Kind is an error, which undoes the command: check for a person without an address first. A malformed address is no error here: that mail ends as Failed.
 
 ### func SetData {#SetData}
 
@@ -185,12 +185,16 @@ Mail is a mail in the queue: what Render needs to write it, not the finished mai
 func Pending(tx *writer.Tx, key, kind string) (m Mail, ok bool, err error)
 ```
 
-Pending returns the newest mail of key and kind that no attempt has started on and that has not expired, so that a command can add to it with SetData instead of queueing another. ok is false if there is none.
+Pending returns the newest mail of key and kind that no attempt has started on and that has not expired, so that a command can add to it with SetData instead of queueing another. ok is false if there is none, and for an empty key, whose mails may be to anybody.
 
 ### type Options {#Options}
 
 ```go
 type Options struct {
+	// Sender gets four minutes for a mail, Render included, or as long as a
+	// mail.SMTP with a longer Timeout needs. The Timeout of an SMTP inside a
+	// SenderFunc is not seen: keep it at 30s or less there, or a slow answer
+	// is cut off and the mail goes out again.
 	Sender mail.Sender
 	// Render writes a mail from its row. q is a read transaction of its
 	// own, so all of Render reads one state of the database, the one of
@@ -250,7 +254,9 @@ package outbox_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	netmail "net/mail"
 	"time"
 
@@ -289,6 +295,9 @@ func render(ctx context.Context, q sqlite.Querier, m outbox.Mail) (mail.Message,
 	var open bool
 	err := q.QueryRowContext(ctx, `SELECT name, EXISTS (SELECT 1 FROM invites WHERE board = b.id AND email = ?) FROM boards b WHERE id = ?`,
 		c.Email, c.Board).Scan(&name, &open)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mail.Message{}, outbox.Skip("the board was deleted")
+	}
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -323,7 +332,7 @@ func ExampleNew() {
 func (b *Outbox) Flush(ctx context.Context) error
 ```
 
-Flush sends the mails that are due and returns once nothing more can go now, as Run does at each look. It is for tests and one-off commands, which need no Run, and may be called beside it. A mail that fails is no error of Flush: List has its state and reason.
+Flush sends the mails that are due and returns once nothing more can go now, as Run does at each look. It is for tests and one-off commands, which need no Run, and may be called beside it: it waits for a look under way, until ctx ends. A mail that fails is no error of Flush: List has its state and reason.
 
 #### func (*Outbox) Run {#Outbox.Run}
 

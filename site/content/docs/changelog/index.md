@@ -23,6 +23,16 @@ And:
 - `mail`: `SMTP` greets the server with the connection's address when the host name is no full domain name, as in a container, which many servers refuse. `SMTP.Hello` sets a name.
 - `mail`: a server that hangs up instead of answering a finished mail is an `Unconfirmed` with `HungUp` set, and the outbox tries such a mail eight times over 63 hours, not 42 times.
 - `mail`: the password stays out of an `SMTP` written as JSON, and with it an `SMTP` no longer survives a round trip through JSON.
+- `mail`: when a server refuses a mail in the middle of its content and hangs up, `Send` returns that answer instead of "broken pipe", and a mail larger than the server says it takes is given up without uploading it.
+- `mail`: a mail whose content did not go out in full is no longer `Unconfirmed`, so the outbox tries it again after a minute instead of an hour.
+- `mail`: `SMTP` asks for SMTPUTF8 only for a mail with a character that is not ASCII, as some relays cannot pass such a mail on, and prints port 587 when `Port` is zero.
+- `mail/outbox`: while a limit holds mails back, a new one no longer makes the writer read every finished mail: 0.3 ms instead of 11 ms with 50,000 of them.
+- `mail/outbox`: a limit per recipient no longer makes a mail go out twice while two processes overlap in a deploy.
+- `mail/outbox`: a `mail.SMTP` with a long `Timeout` as the `Sender` is no longer cut off after four minutes, and a mail that expires while the writer is busy is not sent.
+- `mail/outbox`: mails that `mail` itself refuses, such as those to a malformed address, no longer pause the rest of the queue.
+- `mail/outbox`: `Pending` finds nothing for an empty key, and returns the `NotBefore` given to `Queue`, not the end of a hold.
+- `mail/outbox`: the log has only the code of a mail server's answer, whose text may name the recipient. `List` has all of it.
+- `mail/outbox`: mails queued during a send no longer count in `writer_publish_dropped_total`, and a `Flush` that waits for another ends with its context.
 - `mail/outbox`: a mail whose attempts each end the process is given up after `GiveUp`, with growing waits, instead of restarting the app every five minutes.
 - `mail/outbox`: old mails that cannot be deleted, such as those another table refers to, no longer stop the queue.
 - `backup`: the first start with `backup/v0.3.12` or later uploads every database once in full, which its entry (v0.5.14) did not say, and `Attach` waits for it. It is now logged with the size before it starts. If you still run an older one, raise `HEALTH_TIMEOUT` in the deploy script for that deploy, or a large database makes it time out and go back.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	netmail "net/mail"
 	"net/textproto"
 	"path/filepath"
 	"slices"
@@ -681,6 +682,28 @@ func TestOneBadMail(t *testing.T) {
 	e.want("a look later", e.texts(), "good")
 }
 
+// TestUnwritable: mails that lith cannot write say nothing about the server.
+func TestUnwritable(t *testing.T) {
+	e := setup(t, Options{})
+	server := mail.SMTP{Host: "127.0.0.1", Port: 1, From: netmail.Address{Address: "app@example.com"}}
+	e.send = func(ctx context.Context, m mail.Message) error {
+		if m.To == "ada" {
+			return server.Send(ctx, m)
+		}
+		return nil
+	}
+	var bad int64
+	for range pauseAnswered + 1 {
+		bad = e.queue(Mail{To: "ada"})
+	}
+	e.queue(Mail{Data: []byte("good")})
+	e.flush(0)
+	e.want("behind them", e.texts(), "good")
+	if got := e.entry(bad); got.State != Failed || !strings.Contains(got.Reason, "missing") {
+		t.Errorf("%+v", got)
+	}
+}
+
 // TestUnconfirmed: a server that takes the mail and never answers gets three
 // copies, hours apart, not one for each of the retries.
 func TestUnconfirmed(t *testing.T) {
@@ -1183,7 +1206,9 @@ func TestHoldLeavesClaim(t *testing.T) {
 func TestExpiresBeforeClaim(t *testing.T) {
 	e := setup(t, Options{})
 	id := e.queue(Mail{Data: []byte("code"), Expires: start.Add(time.Minute)})
-	e.behind(func(*writer.Tx) { e.now = start.Add(2 * time.Minute) }, func() {
+	var late atomic.Int64 // the flush reads the clock while the command sets it
+	e.b.o.Now = func() time.Time { return start.Add(time.Duration(late.Load())) }
+	e.behind(func(*writer.Tx) { late.Store(int64(2 * time.Minute)) }, func() {
 		if err := e.b.Flush(context.Background()); err != nil {
 			t.Error(err)
 		}

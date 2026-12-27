@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zweiundeins/lith/internal/mailaddr"
 	"github.com/zweiundeins/lith/mail"
 	"github.com/zweiundeins/lith/sqlite"
 	"github.com/zweiundeins/lith/writer"
@@ -487,6 +488,12 @@ func answered(err error) bool {
 	return deferred || mail.Permanent(err)
 }
 
+// unwritable reports whether lith refused the mail without asking the server.
+func unwritable(err error) bool {
+	_, ok := errors.AsType[*mailaddr.Unwritable](err)
+	return ok
+}
+
 func index(urgent bool) int {
 	if urgent {
 		return 1
@@ -500,6 +507,7 @@ func (b *Outbox) judge(urgent bool, err error) {
 	switch {
 	case err == nil:
 		b.failures, b.noes[index(urgent)] = 0, 0
+	case unwritable(err): // says nothing about the server
 	case answered(err):
 		b.failures = 0
 		b.noes[index(urgent)]++
@@ -515,7 +523,9 @@ func (b *Outbox) logFailure(m Mail, answered bool, err error) {
 		return
 	}
 	text := reason(err)
-	if answered {
+	if unwritable(err) {
+		text = "lith cannot write this mail, see List"
+	} else if answered {
 		text = "answered with a no, see List"
 	} else if tp, ok := errors.AsType[*textproto.Error](err); ok {
 		text = strings.Replace(err.Error(), tp.Error(), fmt.Sprintf("%d, see List", tp.Code), 1)
