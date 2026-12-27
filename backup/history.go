@@ -16,15 +16,8 @@ import (
 // txRange names an LTX file within a level.
 type txRange struct{ min, max ltx.TXID }
 
-// resetForeignState removes the local LTX files of db when they belong to
-// another history than the replica's, so that the first sync uploads a full
-// image. Litestream compares only TXIDs: it would append WAL segments that
-// do not follow the replica's last one, or fail on the segments between,
-// which it no longer has.
-//
-// It compares the newest file both sides hold: a segment is uploaded as it
-// is, so in one history the two are the same bytes. It must run before
-// db.Open.
+// resetForeignState removes db's local LTX files when they belong to another
+// history than the replica's, which Litestream would extend. Run it before db.Open.
 func (m *Manager) resetForeignState(ctx context.Context, name string, db *litestream.DB) error {
 	local, err := listLocal(db)
 	if err != nil || len(local.files) == 0 {
@@ -71,6 +64,7 @@ func listLocal(db *litestream.DB) (localFiles, error) {
 // the local files.
 func (l localFiles) followedBy(ctx context.Context, db *litestream.DB) (bool, error) {
 	client := db.Replica.Client
+	ctx = eachSegment(ctx)
 	// Listed from the oldest local file on, the level shows the few segments
 	// both hold. The first sync goes to the snapshot level alone.
 	var top ltx.TXID

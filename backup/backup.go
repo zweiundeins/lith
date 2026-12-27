@@ -670,7 +670,8 @@ func (m *Manager) RestoreTimeline(ctx context.Context, name string) (Timeline, e
 // Before the first sync Attach compares the newest local WAL segment the
 // replica holds with the replica's copy, a listing and a read of 16 bytes,
 // and starts from a full image, with a warning, when they differ (see the
-// package doc).
+// package doc). Litestream then lists every WAL segment of the retention
+// window twice, on S3 a request per 1,000 segments each time.
 //
 // Litestream v0.5.21 keeps the encoder of the last LTX file it wrote for
 // each attached database, about 155 KiB of Go heap, more while that file

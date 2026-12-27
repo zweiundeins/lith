@@ -109,8 +109,73 @@ type snapMeta struct {
 // deleteCounter counts the LTX files its client deleted.
 type deleteCounter struct {
 	litestream.ReplicaClient
-	n atomic.Int64
+	n    atomic.Int64
+	runs bool // list the WAL segments as runs, except under eachSegment
 }
+
+type eachSegmentKey struct{}
+
+// eachSegment asks the client of an attached replica for every WAL segment.
+func eachSegment(ctx context.Context) context.Context {
+	return context.WithValue(ctx, eachSegmentKey{}, true)
+}
+
+// LTXFiles lists a level. Litestream collects the WAL segments in memory at
+// Attach and after a failed sync, and looks only for gaps between them.
+func (c *deleteCounter) LTXFiles(ctx context.Context, level int, seek ltx.TXID, useMetadata bool) (ltx.FileIterator, error) {
+	itr, err := c.ReplicaClient.LTXFiles(ctx, level, seek, useMetadata)
+	if err != nil || !c.runs || level != 0 || useMetadata || ctx.Value(eachSegmentKey{}) != nil {
+		return itr, err
+	}
+	return &runIterator{FileIterator: itr}, nil
+}
+
+// runIterator lists files that follow each other without a gap as two: one
+// that stands for all but the last, and the last, which Litestream may open.
+type runIterator struct {
+	ltx.FileIterator
+	item, last, next *ltx.FileInfo
+	done             bool
+}
+
+func (r *runIterator) Next() bool {
+	if r.last != nil {
+		r.item, r.last = r.last, nil
+		return true
+	}
+	if r.next == nil && !r.advance() {
+		return false
+	}
+	r.item, r.next = r.next, nil
+	for r.advance() {
+		info := r.next
+		end := r.item.MaxTXID
+		if r.last != nil {
+			end = r.last.MaxTXID
+		}
+		if info.MinTXID != end+1 {
+			break
+		}
+		if r.last != nil {
+			run := *r.item
+			run.MaxTXID = end
+			r.item = &run
+		}
+		r.last, r.next = info, nil
+	}
+	return true
+}
+
+func (r *runIterator) advance() bool {
+	r.done = r.done || !r.FileIterator.Next()
+	if r.done {
+		return false
+	}
+	r.next = r.FileIterator.Item()
+	return true
+}
+
+func (r *runIterator) Item() *ltx.FileInfo { return r.item }
 
 func (c *deleteCounter) DeleteLTXFiles(ctx context.Context, a []*ltx.FileInfo) error {
 	if err := c.ReplicaClient.DeleteLTXFiles(ctx, a); err != nil {
@@ -148,10 +213,10 @@ func (c deleteCounterV3) OpenWALSegmentV3(ctx context.Context, generation string
 	return c.v3.OpenWALSegmentV3(ctx, generation, index, offset)
 }
 
-// countDeletes wraps client in a deleteCounter that keeps the optional
-// interfaces litestream asserts on a client.
+// countDeletes wraps the client of an attached replica in a deleteCounter
+// that keeps the optional interfaces litestream asserts on a client.
 func countDeletes(client litestream.ReplicaClient) (litestream.ReplicaClient, *deleteCounter) {
-	c := &deleteCounter{ReplicaClient: client}
+	c := &deleteCounter{ReplicaClient: client, runs: true}
 	if v3, ok := client.(litestream.ReplicaClientV3); ok {
 		return deleteCounterV3{c, v3}, c
 	}
@@ -505,7 +570,7 @@ func (m *Manager) maintain(ctx context.Context, name string, a *attachedDB, now 
 			return fmt.Errorf("backup: prune snapshots of %s: %w", name, err)
 		}
 		// Litestream keeps the newest file of a level even when all qualify.
-		if err := db.EnforceRetentionByTXID(ctx, 0, floor.maxTXID); err != nil {
+		if err := db.EnforceRetentionByTXID(eachSegment(ctx), 0, floor.maxTXID); err != nil {
 			return fmt.Errorf("backup: prune WAL segments of %s: %w", name, err)
 		}
 	}
@@ -514,7 +579,7 @@ func (m *Manager) maintain(ctx context.Context, name string, a *attachedDB, now 
 	if len(snaps) > 0 {
 		last = snaps[len(snaps)-1].createdAt
 	}
-	objects, bytes := measure(ctx, client)
+	objects, bytes := measure(eachSegment(ctx), client)
 	m.mu.Lock()
 	r := m.maintenance[name]
 	r.lastSnapshotAt, r.objects, r.bytes = last, objects, bytes
