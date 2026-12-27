@@ -698,3 +698,29 @@ func TestDefaultPort(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// TestUTF8: a mail asks for SMTPUTF8 only if an address in it needs that, as
+// a relay may be unable to pass such a mail on.
+func TestUTF8(t *testing.T) {
+	umlaut := from
+	umlaut.Address = "jürg@example.com"
+	for name, c := range map[string]struct {
+		from        netmail.Address
+		to, replyTo string
+		want        string
+	}{
+		"ASCII":    {from, "Jürg <bob@müller.example>", "Jürg <bob@example.com>", "MAIL FROM:<hello@example.com>"},
+		"to":       {from, "jürg@example.com", "", "MAIL FROM:<hello@example.com> BODY=8BITMIME SMTPUTF8"},
+		"reply-to": {from, "bob@example.com", "jürg@example.com", "MAIL FROM:<hello@example.com> BODY=8BITMIME SMTPUTF8"},
+		"from":     {umlaut, "bob@example.com", "", "MAIL FROM:<jürg@example.com> BODY=8BITMIME SMTPUTF8"},
+	} {
+		port, got := listen(t, server{offers: []string{"8BITMIME", "SMTPUTF8"}}, nil)
+		m := Message{To: c.to, ReplyTo: c.replyTo, Subject: "Grüsse", Text: "ü", Files: []File{{Name: "ü", Type: "a/b", Data: []byte("ü")}}}
+		if err := (SMTP{Host: "127.0.0.1", Port: port, From: c.from}).Send(t.Context(), m); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if lines := <-got; !slices.Contains(lines, c.want) {
+			t.Errorf("%s: %q", name, lines)
+		}
+	}
+}

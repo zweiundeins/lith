@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
@@ -197,7 +198,7 @@ func (s *session) send(to string, msg []byte) error {
 	if most, _ := strconv.Atoi(size); most > 0 && len(msg) > most {
 		return &Refused{fmt.Errorf("mail: %d bytes are too large for %s, which takes %d", len(msg), s.Host, most)}
 	}
-	if err := c.Mail(s.From.Address); err != nil {
+	if err := mailFrom(c, s.From.Address, msg); err != nil {
 		return fmt.Errorf("mail: sender: %w", err)
 	}
 	if err := c.Rcpt(to); err != nil {
@@ -230,6 +231,22 @@ func (s *session) send(to string, msg []byte) error {
 	s.limit.Reset(quitTimeout)
 	c.Quit() // the server has the mail: an error here changes nothing
 	return nil
+}
+
+// mailFrom sends MAIL. Client.Mail asks for SMTPUTF8 wherever it is offered,
+// and a relay may then be unable to pass a plain mail on.
+func mailFrom(c *smtp.Client, from string, msg []byte) error {
+	if bytes.ContainsFunc(msg, func(r rune) bool { return r >= 0x80 }) {
+		return c.Mail(from)
+	}
+	id, err := c.Text.Cmd("MAIL FROM:<%s>", from)
+	if err != nil {
+		return err
+	}
+	c.Text.StartResponse(id)
+	defer c.Text.EndResponse(id)
+	_, _, err = c.Text.ReadResponse(250)
+	return err
 }
 
 // greeting is the name for EHLO. Servers refuse one that is no full domain
