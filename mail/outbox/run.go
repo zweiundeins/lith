@@ -19,10 +19,14 @@ import (
 )
 
 const (
-	// lease is how long a claimed mail is out of reach of other claims. An
-	// attempt ends within attempt, well before it.
-	lease   = 5 * time.Minute
+	// attempt is how long an attempt may take, Render included. A claimed
+	// mail is out of reach of other claims for spare longer, in which the
+	// outcome is recorded.
 	attempt = 4 * time.Minute
+	spare   = time.Minute
+	// answer is what mail.SMTP gives the server on top of its Timeout, and
+	// half a minute for Render.
+	answer = 3*time.Minute + 30*time.Second
 	// grace is how long a send under way may still take once Run is to stop.
 	// Cut off while the server answers, a delivered mail would go out again.
 	grace = 5 * time.Second
@@ -48,6 +52,10 @@ const (
 
 // Options configure an Outbox. Sender and Render are required.
 type Options struct {
+	// Sender gets four minutes for a mail, Render included, or as long as a
+	// mail.SMTP with a longer Timeout needs. The Timeout of an SMTP inside a
+	// SenderFunc is not seen: keep it at 30s or less there, or a slow answer
+	// is cut off and the mail goes out again.
 	Sender mail.Sender
 	// Render writes a mail from its row. q is a read transaction of its
 	// own, so all of Render reads one state of the database, the one of
@@ -106,8 +114,9 @@ type Outbox struct {
 	o    Options
 	wake chan struct{}
 
-	grace time.Duration // the constant, shorter in tests
-	tick  time.Duration // a minute, another in tests
+	attempt time.Duration // the constant, or longer for the Sender
+	grace   time.Duration // the constant, shorter in tests
+	tick    time.Duration // a minute, another in tests
 
 	started   atomic.Bool
 	pass      chan struct{} // full during a flush: guards failures, noes and lastSweep
@@ -151,7 +160,14 @@ func New(db *sqlite.DB, w *writer.Writer, o Options) (*Outbox, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Outbox{db: db, w: w, o: o, grace: grace, tick: time.Minute, wake: make(chan struct{}, 1), pass: make(chan struct{}, 1)}, nil
+	limit := attempt
+	switch s := o.Sender.(type) {
+	case mail.SMTP:
+		limit = max(limit, s.Timeout+answer)
+	case *mail.SMTP:
+		limit = max(limit, s.Timeout+answer)
+	}
+	return &Outbox{db: db, w: w, o: o, attempt: limit, grace: grace, tick: time.Minute, wake: make(chan struct{}, 1), pass: make(chan struct{}, 1)}, nil
 }
 
 // Wake has the Outbox look at the queue now. Queue does that itself: Wake is
@@ -393,7 +409,7 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 	if err != nil || !ok {
 		return true, err
 	}
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attempt)
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.attempt)
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { time.AfterFunc(b.grace, cancel) })()
 	msg, err := b.render(sendCtx, m)
@@ -534,7 +550,7 @@ func (b *Outbox) claim(ctx context.Context, id int64) (m Mail, message string, o
 		}
 		m, ok, err = scanMail(tx.QueryRow(`UPDATE lith_mail SET attempts = attempts + 1, due = ?1, reason = ''
 			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message`,
-			now.Add(max(lease, backoff(attempts+1))).Unix(), id, now.Unix()), &message)
+			now.Add(max(b.attempt+spare, backoff(attempts+1))).Unix(), id, now.Unix()), &message)
 		if ok {
 			tx.Touch(Topic)
 		}

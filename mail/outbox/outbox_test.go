@@ -385,7 +385,7 @@ func TestTwoOutboxes(t *testing.T) {
 	e.want("while claimed", e.texts()+e.entry(id).State, Waiting)
 	id = e.queue(Mail{Data: []byte("b")})
 	e.b.claim(t.Context(), id)
-	e.flush(lease)
+	e.flush(e.b.attempt + spare)
 	e.want("after the lease", e.texts(), "b")
 }
 
@@ -1173,8 +1173,8 @@ func TestHoldLeavesClaim(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if got := e.entry(id); !got.Due.Equal(e.now.Add(lease)) {
-		t.Errorf("claimed until %v, not %v: %+v", got.Due, e.now.Add(lease), got)
+	if got := e.entry(id); !got.Due.Equal(e.now.Add(attempt + spare)) {
+		t.Errorf("claimed until %v, not %v: %+v", got.Due, e.now.Add(attempt+spare), got)
 	}
 }
 
@@ -1287,5 +1287,30 @@ func TestFlushContext(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Error(err)
+	}
+}
+
+// TestSlowSender: an attempt lasts as long as an SMTP with a long Timeout may
+// take, and the claim longer than that.
+func TestSlowSender(t *testing.T) {
+	e := setup(t, Options{})
+	s := mail.SMTP{Timeout: 10 * time.Minute}
+	for _, sender := range []mail.Sender{s, &s} {
+		o := e.b.o
+		o.Sender = sender
+		b, err := New(e.db, e.w, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.attempt < 13*time.Minute {
+			t.Errorf("an attempt of %v", b.attempt)
+		}
+		id := e.queue(Mail{})
+		if _, _, ok, err := b.claim(t.Context(), id); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		if got := e.entry(id); !got.Due.After(e.now.Add(b.attempt)) {
+			t.Errorf("claimed until %v", got.Due)
+		}
 	}
 }
