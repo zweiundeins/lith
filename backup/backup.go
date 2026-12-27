@@ -103,6 +103,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -245,6 +246,28 @@ type Config struct {
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
+
+// redacted returns c without the secret key, as a type without methods.
+func (c Config) redacted() any {
+	type config Config
+	if c.SecretAccessKey != "" {
+		c.SecretAccessKey = "REDACTED"
+	}
+	c.Logger = nil
+	return config(c)
+}
+
+// String keeps the secret key out of the log.
+func (c Config) String() string { return fmt.Sprintf("%+v", c.redacted()) }
+
+// GoString is String, so that %#v does not print the secret key either.
+func (c Config) GoString() string { return c.String() }
+
+// MarshalJSON keeps the secret key out of a struct that is logged as JSON.
+func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.redacted()) }
+
+// LogValue keeps the secret key out of the log.
+func (c Config) LogValue() slog.Value { return slog.AnyValue(c.redacted()) }
 
 // ConfigFromEnv reads a Config from the environment variables prefix plus
 // BUCKET, ENDPOINT, REGION, ACCESS_KEY_ID, SECRET_ACCESS_KEY,
@@ -717,16 +740,21 @@ func (m *Manager) Attach(ctx context.Context, name, dbPath string) (detach func(
 	if m.tuneDB != nil {
 		m.tuneDB(db)
 	}
+	abandon := func() {
+		db.ShutdownSyncTimeout = 0 // one more try, not 30s of retries against a replica that just failed
+		_ = db.Close(ctx)          // removes the metrics of a database never opened too
+	}
 	if err := m.resetForeignState(ctx, name, db); err != nil {
+		abandon()
 		return nil, fmt.Errorf("backup: attach %s: compare the local files with the replica: %w", name, err)
 	}
 	m.logUpgrade(name, db)
 	if err := db.Open(); err != nil {
+		abandon()
 		return nil, fmt.Errorf("backup: attach %s: %w", name, err)
 	}
 	if err := db.SyncAndWait(ctx); err != nil {
-		db.ShutdownSyncTimeout = 0 // one more try, not 30s of retries against a replica that just failed
-		_ = db.Close(ctx)
+		abandon()
 		return nil, fmt.Errorf("backup: first sync of %s: %w", name, err)
 	}
 

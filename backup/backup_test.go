@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -615,4 +616,34 @@ func TestLitestreamCheckpointsForTheApp(t *testing.T) {
 	}
 	defer shutdown(t, db, detach)
 	waitFor(t, 15*time.Second, func() bool { return size() > 4<<20 })
+}
+
+// The secret key stays out of a Config that is printed or logged, alone or
+// inside an app's own struct.
+func TestConfigKeepsItsSecret(t *testing.T) {
+	t.Parallel()
+	cfg := Config{Bucket: "lith", AccessKeyID: "id", SecretAccessKey: "hunter2"}
+	app := struct {
+		Backup Config
+		Ptr    *Config
+	}{cfg, &cfg}
+	var log strings.Builder
+	for _, h := range []slog.Handler{slog.NewTextHandler(&log, nil), slog.NewJSONHandler(&log, nil)} {
+		slog.New(h).Info("start", "backup", cfg, "ptr", &cfg, "app", app)
+	}
+	js, err := json.Marshal(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{log.String(), string(js), fmt.Sprintf("%v %+v %#v %s", cfg, app, app, &cfg)} {
+		if strings.Contains(s, "hunter2") {
+			t.Errorf("the secret key is in %s", s)
+		}
+		if !strings.Contains(s, "lith") || !strings.Contains(s, "REDACTED") {
+			t.Errorf("the rest of the config is missing in %s", s)
+		}
+	}
+	if cfg.SecretAccessKey != "hunter2" {
+		t.Error("printing changed the config")
+	}
 }

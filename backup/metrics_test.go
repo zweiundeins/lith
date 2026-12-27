@@ -1,9 +1,13 @@
 package backup
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/benbjohnson/litestream"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
@@ -84,5 +88,56 @@ func TestMetricsOfAReplica(t *testing.T) {
 	}
 	if v := gauge(t, mfs, "app_backup_replica_last_verify_timestamp_seconds", "app"); v <= 0 {
 		t.Errorf("last verify = %v, want a time", v)
+	}
+}
+
+// An Attach that fails leaves no Litestream series of its database behind,
+// wherever it fails.
+func TestAFailedAttachLeavesNoMetrics(t *testing.T) {
+	t.Parallel()
+	series := func(path string) (names []string) {
+		t.Helper()
+		mfs, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mf := range mfs {
+			for _, m := range mf.GetMetric() {
+				for _, l := range m.GetLabel() {
+					if l.GetName() == "db" && l.GetValue() == path {
+						names = append(names, mf.GetName())
+					}
+				}
+			}
+		}
+		return slices.Compact(names)
+	}
+
+	m := newManager(t)
+	path := filepath.Join(t.TempDir(), "compare.db")
+	db, detach := replicated(t, m, "app", path)
+	if len(series(path)) == 0 {
+		t.Fatal("no series while attached: the checks below prove nothing")
+	}
+	shutdown(t, db, detach)
+	newClient := m.newClient
+	m.newClient = func(string) litestream.ReplicaClient { return failingClient{newClient("app")} }
+	if _, err := m.Attach(bg, "app", path); err == nil || !strings.Contains(err.Error(), "compare") {
+		t.Fatalf("Attach without listings: %v", err)
+	}
+	if got := series(path); len(got) != 0 {
+		t.Errorf("after a failed comparison: %v", got)
+	}
+
+	m = newManager(t)
+	path = filepath.Join(t.TempDir(), "open.db")
+	if err := os.WriteFile(path, []byte(strings.Repeat("no database ", 1000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Attach(bg, "app", path); err == nil {
+		t.Fatal("attached a file that is no database")
+	}
+	if got := series(path); len(got) != 0 {
+		t.Errorf("after a failed open: %v", got)
 	}
 }
