@@ -13,6 +13,14 @@ import (
 	"unicode/utf8"
 )
 
+// Unwritable is the error of a mail that lith/mail refused without asking a
+// server, inside the mail.Refused.
+type Unwritable struct{ Err error }
+
+func (u *Unwritable) Error() string { return u.Err.Error() }
+
+func (u *Unwritable) Unwrap() error { return u.Err }
+
 // Parse reads "ada@example.com" or "Ada <ada@example.com>", see Clean.
 func Parse(s string) (*mail.Address, error) {
 	a, err := mail.ParseAddress(s)

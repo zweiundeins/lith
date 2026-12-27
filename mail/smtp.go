@@ -85,7 +85,7 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 	}
 	msg, to, err := compose(s.From, m, time.Now())
 	if err != nil {
-		return &Refused{err}
+		return &Refused{&mailaddr.Unwritable{Err: err}}
 	}
 	if s.Port == 0 {
 		s.Port = 587

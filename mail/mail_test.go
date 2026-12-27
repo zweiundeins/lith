@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zweiundeins/lith/internal/mailaddr"
 )
 
 var (
@@ -598,6 +600,20 @@ func TestDomain(t *testing.T) {
 	port, _ = listen(t, server{}, nil)
 	if err := (SMTP{Host: "127.0.0.1", Port: port, From: from}).Send(t.Context(), m); !Permanent(err) {
 		t.Errorf("a server without SMTPUTF8: %v", err)
+	}
+}
+
+// TestUnwritable: the outbox can tell a mail that lith refused from one that
+// a server did.
+func TestUnwritable(t *testing.T) {
+	port, _ := listen(t, server{answers: map[string]string{"RCPT": "550 no such person"}}, nil)
+	for to, want := range map[string]bool{"bob@example.com": false, "bob": true, "a..b@example.com": true} {
+		m := hello
+		m.To = to
+		err := SMTP{Host: "127.0.0.1", Port: port, From: from}.Send(t.Context(), m)
+		if _, own := errors.AsType[*mailaddr.Unwritable](err); own != want || !Permanent(err) {
+			t.Errorf("%s: %v", to, err)
+		}
 	}
 }
 
