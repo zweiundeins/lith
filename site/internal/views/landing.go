@@ -83,7 +83,7 @@ err := w.Do(r.Context(), Sign{Name: name, Message: msg})`,
 	{
 		Letter: "H", Name: "Hypermedia", Slot: "hypermedia", Href: "/docs/concepts/hypermedia",
 		Text: "Frames reach the browser as Datastar events over server-sent events. " +
-			"Each stream compresses with a window of its own, so a frame that repeats most of the last one costs a few hundred bytes, " +
+			"They are compressed against the frames before them, so a frame that repeats most of the last one costs a few hundred bytes, " +
 			"and a memory budget shrinks the windows as more streams open.",
 		Lang: "text", ListingTitle: "a frame on the wire, before zstd",
 		Listing: `event: datastar-patch-elements

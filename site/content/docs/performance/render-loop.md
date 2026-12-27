@@ -6,7 +6,7 @@ summary: 200 streams on one 139 KB board that changes 800 times a second, in pro
 order: 2
 ---
 
-`BenchmarkSharedBoard` (`loadtest/bench_test.go`) is kanban's 200-tab run without HTTP: 200 streams watch one board of 200 cards (`loadtest.Board`, 139 KB of HTML), while 200 producers send 800 commands a second between them. Each command adds one to a card's counter, so the board changes in every tick. Each stream compresses every frame and hands it to a client that takes it at once: no network, no load tool. A run warms up for 2 s and is measured for 10 s.
+`BenchmarkSharedBoard` (`loadtest/bench_test.go`) is kanban's 200-tab run without HTTP: 200 streams watch one board of 200 cards (`loadtest.Board`, 139 KB of HTML), while 200 producers send 800 commands a second between them. Each command adds one to a card's counter, so the board changes in every tick. Each stream compressed every frame itself, as all did before v0.6.0 (zstd streams of such a view now [share an encoder](/docs/guides/streams#one-encoder-for-a-shared-view)), and hands it to a client that takes it at once: no network, no load tool. A run warms up for 2 s and is measured for 10 s.
 
 ## zstd against brotli
 

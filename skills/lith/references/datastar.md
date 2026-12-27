@@ -38,10 +38,17 @@ look there before changing the behaviour.
   events); an app that chains on it catches the rejection. [tickit]
 - `data-bind` on a custom element only writes to a signal that exists: declare
   it with `data-signals` first. [starbase]
-- Leave the signal of an input or textarea out of `data-signals`: `data-bind`
-  makes it from the field. A value declared there (`_name: ''`) overwrites what
-  someone typed before Datastar ran, on a slow link. A page that tracks typing
-  starts that flag from the fields (`e.value !== e.defaultValue`).
+- Leave the signal of a text input or textarea out of `data-signals`:
+  `data-bind` makes it from the field. A value declared there (`_name: ''`)
+  overwrites what someone typed before Datastar ran, on a slow link. So does
+  an expression that reads the signal before that `data-bind`, on the form or
+  the field: it creates it as `''`.
+- A number field is the exception: `data-bind` makes 0 of an empty one, which
+  shows, is sent and passes `required`. Declare its signal from the field,
+  `{_age: document.getElementById('age').value}`, a string (`+$_age`).
+- A page that tracks typing starts that flag from the fields:
+  `e.value !== e.defaultValue` for text only, the template's `typedEarly` for
+  every kind of field.
 - Copy that ends up inside an expression is a single-quoted JS string: a
   straight apostrophe in the copy closes it and throws.
 

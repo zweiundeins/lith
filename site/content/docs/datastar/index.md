@@ -106,7 +106,11 @@ lith ships two builds of Datastar 1.0.5 in `github.com/zweiundeins/lith/datastar
 
 **Cause.** The page declares the field's signal, `data-signals="{_name: ''}"`, and `data-bind="_name"` writes that value into the field. A browser that restores a form after a reload loses its text the same way.
 
-**Fix.** Leave the signal out of `data-signals`: `data-bind` then makes it from what the field holds. Start a flag that tells whether someone typed from the fields too, with `e.value !== e.defaultValue` for each. A custom element still needs its signal declared (see above).
+**Fix.** For a text field or a textarea, leave the signal out of `data-signals`: `data-bind` then makes it from what the field holds. That works only while no expression before that `data-bind`, on the form or on the field itself, reads the signal: `<form data-class:ready="$_name">` creates it as `''`, and the field is emptied again.
+
+A number field needs its signal, since `data-bind` makes 0 of an empty one: the field shows 0, sends 0 and passes `required`. Declare it from the field, `data-signals="{_age: document.getElementById('age').value}"`, which keeps an early number and leaves an empty field empty. The signal is then a string: compute with `+$_age`. The same declaration is the way out where an earlier expression reads the signal.
+
+Start a flag that tells whether someone typed from the fields too. `e.value !== e.defaultValue` is right for text only; the template's `typedEarly` (`internal/views/expr.go`) compares every kind of field with a reset copy of itself. A custom element still needs its signal declared (see above).
 
 ## Morphs
 

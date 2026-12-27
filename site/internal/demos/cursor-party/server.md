@@ -4,7 +4,7 @@ The handler checks the rate limits for your address and your session, queues a `
 
 The writer applies the moves in the order they arrive. A move updates your tab's row in `cursor_party_cursors`; the first one inserts it, with a name and one of six colours that follow from a hash of the tab id. A move with a lower number than the row's changes nothing, because one request can overtake another on the way. Each move counts itself in the current second and touches the topic `cursor-party`.
 
-In the next tick, at most 50 ms later, the hub renders the layer once: the 64 newest cursors that moved in the last 6 seconds, an `<i>` each, with its place in a style attribute. Every tab at the party gets the same frame, on this page and behind the landing page's title. Each stream compresses it with a zstd window of its own, so a frame of 50 cursors, 4.6 KB of HTML, takes about 360 bytes on the wire.
+In the next tick, at most 50 ms later, the hub renders the layer once: the 64 newest cursors that moved in the last 6 seconds, an `<i>` each, with its place in a style attribute. Every tab at the party gets the same frame, on this page and behind the landing page's title. It goes out compressed with zstd against the frames before it, so a frame of 50 cursors, 4.6 KB of HTML, takes about 360 bytes on the wire.
 
 That frame holds your own cursor as well. The page came with a `<style>` that hides it by its id, which the server makes from a hash of your tab id, so the id gives no tab away.
 

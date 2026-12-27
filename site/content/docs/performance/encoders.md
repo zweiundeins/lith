@@ -6,7 +6,7 @@ description: zstd at three levels against brotli on the shared board: bytes on t
 order: 3
 ---
 
-Every stream holds an encoder for as long as its tab is open, so an encoder costs three things: bytes on the wire per frame, CPU per frame, and heap per stream. `sse.Options.ZstdLevel`, `ZstdWindow`, `ZstdLowMemory`, `BrotliQuality` and `BrotliWindow` choose among them.
+A stream that compresses for itself holds an encoder for as long as its tab is open, so an encoder costs three things: bytes on the wire per frame, CPU per frame, and heap per stream. `sse.Options.ZstdLevel`, `ZstdWindow`, `ZstdLowMemory`, `BrotliQuality` and `BrotliWindow` choose among them. Since v0.6.0, eight or more zstd streams of one `[]byte` view [share one encoder](/docs/guides/streams#one-encoder-for-a-shared-view); the numbers on this page are from v0.2.0, with an encoder for each stream.
 
 ## On the shared board
 

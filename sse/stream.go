@@ -1,10 +1,11 @@
-// Package sse writes Datastar server-sent events through a compressor of
-// its own per stream.
+// Package sse writes Datastar server-sent events to compressed streams.
 //
 // Events are formatted once (PatchElements, PatchSignals, Comment) and the
-// same bytes can go to any number of streams. Each stream compresses them
-// with a window that spans the whole stream, so a frame that repeats much
-// of an earlier one costs little on the wire. The encoders are tuned for
+// same bytes can go to any number of streams. A stream compresses them with
+// a window that spans the whole stream, so a frame that repeats much of an
+// earlier one costs little on the wire. Eight or more zstd streams of a
+// live hub that watch one []byte view share an encoder instead of holding
+// one each (see package live). The encoders are tuned for
 // many long-lived streams: zstd at its fastest level (Options.ZstdLevel)
 // with a 512 KiB window (about 1.7 MiB of heap per stream, 1 MiB with
 // Options.ZstdLowMemory) when the client accepts it, else brotli at
