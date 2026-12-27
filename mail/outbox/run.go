@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,9 +273,12 @@ const (
 	nextDue = `SELECT id, recipient FROM lith_mail INDEXED BY lith_mail_waiting
 		WHERE state = 'waiting' AND urgent = ? AND due <= ? ORDER BY due, id LIMIT 1`
 	// unsaid finds the mails that a limit holds and whose reason is another.
-	unsaidWhere = `state = 'waiting' AND reason != ?1 AND due <= ?2 AND urgent <= ?3`
-	unsaid      = `SELECT id FROM lith_mail WHERE ` + unsaidWhere
-	unsaidByID  = `SELECT id FROM lith_mail NOT INDEXED WHERE id > ?4 AND ` + unsaidWhere + ` ORDER BY id LIMIT ?5`
+	unsaid = `SELECT id FROM lith_mail WHERE state = 'waiting' AND reason != ?1 AND due <= ?2 AND urgent <= ?3`
+	// labelEnd finds the last mail of a batch of label, and labelUpTo gives
+	// the batch its reason.
+	labelWhere = ` WHERE state = 'waiting' AND reason != ?1 AND urgent = ?2 AND (due, id) > (?3, ?4) AND (due, id) <= (?5, ?6)`
+	labelEnd   = `SELECT due, id FROM lith_mail INDEXED BY lith_mail_waiting` + labelWhere + ` ORDER BY due, id LIMIT 1 OFFSET ?7`
+	labelUpTo  = `UPDATE lith_mail INDEXED BY lith_mail_waiting SET reason = ?1` + labelWhere
 )
 
 // look finds the mail to send next, and what stands in its way.
@@ -407,26 +411,34 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 	return b.failures < pauseAfter, nil
 }
 
-// label gives the mails that a limit holds their reason. It walks the table
-// by id, so that no batch searches again what the ones before it did.
+// label gives the mails that a limit holds their reason. It walks the index
+// of the waiting mails, which leaves out the finished ones, and each batch
+// starts where the one before it ended.
 func (b *Outbox) label(ctx context.Context, reason string, now time.Time, urgent bool) error {
-	for last, more := int64(0), true; more && ctx.Err() == nil; {
-		err := b.do(ctx, func(tx *writer.Tx) error {
-			var end, n int64
-			if err := tx.QueryRow(`SELECT coalesce(max(id), 0), count(*) FROM (`+unsaidByID+`)`,
-				reason, now.Unix(), urgent, last, batch).Scan(&end, &n); err != nil || n == 0 {
-				more = false
+	for u := range index(urgent) + 1 {
+		var due, id int64 // the last mail of the batch before
+		for more := true; more && ctx.Err() == nil; {
+			err := b.do(ctx, func(tx *writer.Tx) error {
+				endDue, endID := now.Unix(), int64(math.MaxInt64)
+				err := tx.QueryRow(labelEnd, reason, u, due, id, endDue, endID, batch-1).Scan(&endDue, &endID)
+				more = err == nil
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				res, err := tx.Exec(labelUpTo, reason, u, due, id, endDue, endID)
+				if err != nil {
+					return err
+				}
+				due, id = endDue, endID
+				n, err := res.RowsAffected()
+				if n > 0 {
+					tx.Touch(Topic)
+				}
+				return err
+			})
+			if err != nil {
 				return err
 			}
-			more = n == batch
-			_, err := tx.Exec(`UPDATE lith_mail NOT INDEXED SET reason = ?1 WHERE id > ?4 AND id <= ?5 AND `+unsaidWhere,
-				reason, now.Unix(), urgent, last, end)
-			last = end
-			tx.Touch(Topic)
-			return err
-		})
-		if err != nil {
-			return err
 		}
 	}
 	return nil

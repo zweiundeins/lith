@@ -513,6 +513,8 @@ func TestPlans(t *testing.T) {
 	for _, q := range []string{
 		nextDue,
 		unsaid,
+		labelEnd,
+		labelUpTo,
 		`SELECT 1 FROM lith_mail INDEXED BY lith_mail_expires WHERE state = 'waiting' AND expires != 0 AND expires <= 1 AND (attempts = 0 OR due <= 1)`,
 		`SELECT count(*) FROM lith_mail WHERE state = 'sent' AND ended > 1`,
 		`SELECT ended FROM lith_mail WHERE recipient = 'a' AND state = 'sent' AND ended > 1 ORDER BY ended DESC LIMIT 1 OFFSET 2`,
