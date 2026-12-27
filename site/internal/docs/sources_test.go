@@ -15,8 +15,9 @@ import (
 	"github.com/zweiundeins/lith/site/internal/markdown"
 )
 
-// fence finds the fenced blocks of a page: the info string and the body.
-var fence = regexp.MustCompile("(?ms)^```([^\n`]*)\n(.*?)^```")
+// fence finds the fenced blocks of a page, those indented in a list too:
+// the info string and the body.
+var fence = regexp.MustCompile("(?ms)^[ \t]*```([^\n`]*)\n(.*?)^[ \t]*```")
 
 // pages yields every Markdown file of the docs with its text.
 func pages(t *testing.T) map[string]string {

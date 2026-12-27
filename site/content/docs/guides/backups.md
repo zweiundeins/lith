@@ -150,7 +150,7 @@ Litestream writes each WAL segment to the directory beside the database (`backup
 
 ## Check interval of attached databases
 
-Litestream checks each attached database for new commits once a second, an idle one too. `Config.MonitorInterval` (`BACKUP_MONITOR_INTERVAL`, 100 ms to 1 minute) changes that. It pays with hundreds of databases attached, most of them idle: 256 idle databases on a local replica took 5.3% of a core at 1 s and 2.4% at 5 s (eight alternated runs of 30 s, medians, on the efficiency cores of an i5-13500). Below a few hundred databases, keep the default.
+Litestream checks each attached database for new commits once a second, an idle one too. `Config.MonitorInterval` (`BACKUP_MONITOR_INTERVAL`, 100 ms to 1 minute) changes that. It pays with hundreds of databases attached, most of them idle: 256 idle databases on a local replica took 5.3% of a core at 1 s and 2.4% at 5 s (eight alternated runs of 30 s, medians, on the efficiency cores of an i5-13500, results committed on 2026-12-22). Below a few hundred databases, keep the default.
 
 The price is what a lost disk takes with it. A commit reaches the replica at the next check, plus about a second and the upload, so with 5 s a server lost with its disk loses up to 5 s of writes and that second, instead of 1 s and that second. A process that is killed while its disk survives loses nothing at any interval, since the next `Attach` uploads what the replica lacks, and `detach` uploads the last commits without waiting for a check. Three more things change with a longer interval:
 
