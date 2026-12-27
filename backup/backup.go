@@ -516,11 +516,14 @@ func (m *Manager) Restore(ctx context.Context, name, out string) error {
 
 // RestoreAt writes the replica under name as of at (zero for the latest) to
 // out, which must not exist yet. Any moment inside the retention window is
-// reachable, not only snapshots. A time before the oldest retained point
+// reachable, not only snapshots. A time that RestoreWindow or RestoreTimeline
+// reports restores that point; S3 lists whole seconds, so there it takes in
+// everything listed in that second. A time before the oldest retained point
 // gives ErrNothingToRestore; check it against RestoreWindow for a clearer
 // message. It fails for a time around which the server's clock was set back,
-// since the segments' dates then name two states. When out then takes a database's place, leave the Litestream
-// directory there (see the package doc).
+// since the segments' dates then name two states. When out then takes a
+// database's place, leave the Litestream directory there (see the package
+// doc).
 func (m *Manager) RestoreAt(ctx context.Context, name, out string, at time.Time) error {
 	if !m.enabled {
 		return ErrDisabled
@@ -546,7 +549,7 @@ func wrap(err error, op, name string) error {
 }
 
 // RestoreWindow reports the times a restore of the replica under name can
-// reach: after earliest, the oldest full image (a snapshot or the first
+// reach: from earliest, the oldest full image (a snapshot or the first
 // sync), up to latest. It lists the replica, so call it on demand, not per
 // request.
 func (m *Manager) RestoreWindow(ctx context.Context, name string) (earliest, latest time.Time, err error) {

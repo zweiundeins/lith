@@ -63,16 +63,11 @@ func (m *Manager) restoreTo(ctx context.Context, client litestream.ReplicaClient
 			return restoreLitestream(ctx, r, out, at, check)
 		}
 	}
-	// The plan fails when a file at or before at starts past a gap, by the
-	// exact times of the object metadata: a listing of S3 has whole seconds.
-	plan, err := litestream.CalcRestorePlan(ctx, client, 0, at, m.log)
+	plan, err := m.restorePlan(ctx, client, at)
 	if errors.Is(err, litestream.ErrNoSnapshots) || errors.Is(err, litestream.ErrTxNotAvailable) {
 		return st, nothingToRestore(ctx, client, at)
 	} else if err != nil {
 		return st, fmt.Errorf("cannot calc restore plan: %w", err)
-	}
-	if err := checkDates(ctx, client, plan, at); err != nil {
-		return st, err
 	}
 	st.files = len(plan)
 	for _, info := range plan {
@@ -157,6 +152,63 @@ func (m *Manager) restoreTo(ctx context.Context, client litestream.ReplicaClient
 	return st, nil
 }
 
+// restorePlan returns the files that lead to the last point at or before at,
+// or to the latest when at is zero.
+func (m *Manager) restorePlan(ctx context.Context, client litestream.ReplicaClient, at time.Time) ([]*ltx.FileInfo, error) {
+	if at.IsZero() {
+		return litestream.CalcRestorePlan(ctx, client, 0, at, m.log)
+	}
+	txid, err := listedPoint(ctx, client, at)
+	if err != nil {
+		return nil, err
+	}
+	if txid != 0 {
+		plan, err := litestream.CalcRestorePlan(ctx, client, txid, time.Time{}, m.log)
+		if !errors.Is(err, litestream.ErrTxNotAvailable) {
+			return plan, err
+		}
+	}
+	// By the exact times in the object metadata, a request each on S3. The
+	// plan takes files before a time, and fails when one starts past a gap.
+	until := at.Add(1)
+	plan, err := litestream.CalcRestorePlan(ctx, client, 0, until, m.log)
+	if err != nil {
+		return nil, err
+	}
+	return plan, checkDates(ctx, client, plan, until)
+}
+
+// listedPoint returns the position of the last point at or before at by the
+// listed times, which S3 cuts to the second. It is 0 when no point is listed
+// at that very time, or the listed times are out of order around it.
+func listedPoint(ctx context.Context, client litestream.ReplicaClient, at time.Time) (ltx.TXID, error) {
+	var last, after ltx.TXID // after: the first segment listed past at
+	listed := false
+	for level := 0; level <= litestream.SnapshotLevel; level++ {
+		itr, err := client.LTXFiles(ctx, level, 0, false)
+		if err != nil {
+			return 0, err
+		}
+		for itr.Next() {
+			info := itr.Item()
+			switch {
+			case !info.CreatedAt.After(at):
+				last = max(last, info.MaxTXID)
+				listed = listed || info.CreatedAt.Equal(at)
+			case level == 0 && (after == 0 || info.MaxTXID < after):
+				after = info.MaxTXID
+			}
+		}
+		if err := errors.Join(itr.Err(), itr.Close()); err != nil {
+			return 0, err
+		}
+	}
+	if !listed || after != 0 && after < last {
+		return 0, nil
+	}
+	return last, nil
+}
+
 // nothingToRestore is ErrNothingToRestore, unless the replica lost its full
 // images and still holds WAL segments: that is no new database, and one that
 // starts empty in its place would replace what is left.
@@ -183,9 +235,6 @@ func nothingToRestore(ctx context.Context, client litestream.ReplicaClient, at t
 // the first segment dated a day after at, as each date costs a request on
 // S3, so a clock set back by more than a day can go unnoticed.
 func checkDates(ctx context.Context, client litestream.ReplicaClient, plan []*ltx.FileInfo, at time.Time) error {
-	if at.IsZero() {
-		return nil
-	}
 	end := plan[len(plan)-1].MaxTXID
 	itr, err := client.LTXFiles(ctx, 0, end+1, true)
 	if err != nil {
