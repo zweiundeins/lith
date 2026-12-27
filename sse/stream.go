@@ -353,30 +353,40 @@ func (s *Stream) write(events [][]byte, n int) error {
 		}
 	}
 	s.in += int64(n)
-	s.buf.Reset()
-	err := s.shrink()
-	if err == nil && s.asleep {
+	if err := s.encode(events); err != nil {
+		return s.fail(err)
+	}
+	if s.asleep {
 		// The budget took the stream's tier: the end of its frame, then the
 		// events in a raw one.
+		return s.send(append([][]byte{s.buf.Bytes()}, rawFrame(events, n)...)...)
+	}
+	return s.send(s.buf.Bytes())
+}
+
+// encode compresses events into s.buf and gives the slot of
+// Options.Compress back. An encoder that panics is not used again.
+func (s *Stream) encode(events [][]byte) error {
+	done := false
+	defer func() {
+		if !done {
+			s.enc = nil
+			s.fail(errors.New("sse: the encoder panicked"))
+		}
 		if s.opt.Compress != nil {
 			<-s.opt.Compress
 		}
-		return s.send(append([][]byte{s.buf.Bytes()}, rawFrame(events, n)...)...)
+	}()
+	s.buf.Reset()
+	err := s.shrink()
+	if err == nil && !s.asleep {
+		s.framed = true
+		if err = s.compress(events); err == nil {
+			err = s.enc.Flush()
+		}
 	}
-	s.framed = true
-	if err == nil {
-		err = s.compress(events)
-	}
-	if err == nil {
-		err = s.enc.Flush()
-	}
-	if s.opt.Compress != nil {
-		<-s.opt.Compress
-	}
-	if err != nil {
-		return s.fail(err)
-	}
-	return s.send(s.buf.Bytes())
+	done = true
+	return err
 }
 
 // grew notes a write of n bytes, larger than any before. A brotli stream

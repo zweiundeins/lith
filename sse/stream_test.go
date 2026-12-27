@@ -401,6 +401,41 @@ func TestCompressSlotNotHeldDuringNetworkWrite(t *testing.T) {
 	b.Close()
 }
 
+// An encoder that panics takes neither its slot nor its room in the budget
+// with it, and the stream can still be closed.
+func TestEncoderPanicReleasesSlot(t *testing.T) {
+	b := NewBudget(BudgetOptions{Limit: 64 << 20})
+	o := Options{Compress: make(chan struct{}, 1), Budget: b}
+	s, err := Open(newRecorder(), request(t.Context(), Zstd), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(Comment("x")); err != nil {
+		t.Fatal(err)
+	}
+	s.enc = &zstd.Encoder{} // unusable
+	panics := func(f func()) (did bool) {
+		defer func() { did = recover() != nil }()
+		f()
+		return
+	}
+	if !panics(func() { _ = s.Write(Comment("y")) }) {
+		t.Error("no panic")
+	}
+	if len(o.Compress) != 0 {
+		t.Error("the slot is still taken")
+	}
+	if s.err == nil {
+		t.Error("the stream is not broken")
+	}
+	if panics(func() { s.Close() }) {
+		t.Error("Close panics too")
+	}
+	if n := b.Stats().Reserved; n != 0 {
+		t.Errorf("%d bytes are still booked", n)
+	}
+}
+
 // When the request's context ends, a write in progress fails at once,
 // long before its deadline, and Close does not wait.
 func TestContextEndAbortsWrite(t *testing.T) {
