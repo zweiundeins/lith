@@ -22,6 +22,9 @@ var (
 	// src alone, is the n-th frame of g's view: 1, 2 and so on, or 0 for one
 	// it does not share.
 	Offer func(st any, g Group, n uint64, src []byte)
+	// Recheck takes the stream st out of the group it shares or waits for
+	// when watches says that it no longer watches that group's view.
+	Recheck func(st any, watches func(Group) bool)
 	// Beat sends a stream that shares an encoder the group's heartbeat,
 	// which event makes when none is there yet, and returns when to call it
 	// again. It returns 0 for a stream that needs a heartbeat of its own.

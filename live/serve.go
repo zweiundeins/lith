@@ -551,6 +551,13 @@ func (s *stream) unwatched(w *watch) bool {
 	return w.gone
 }
 
+// watchesOf reports whether the stream watches the view of g.
+func (s *stream) watchesOf(g share.Group) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.watches, func(w *watch) bool { return w.v.group == g })
+}
+
 // pump sends the stream's new frames as they come, or with Spec.Slow when
 // one is due (s.hold), and a heartbeat when it has been silent for
 // h.heartbeat, or every h.heartbeat with a heartbeat signal. It returns
@@ -808,6 +815,7 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 		case <-due:
 		case <-stall:
 		case <-idle.C:
+			share.Recheck(st, s.watchesOf)
 			next, err := share.Beat(st, h.heartbeat, h.beat)
 			if err != nil {
 				return err

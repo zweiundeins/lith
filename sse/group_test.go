@@ -191,6 +191,9 @@ func groupModel(t *testing.T, script []byte) (shared int) {
 				if next(3) == 0 {
 					continue
 				}
+				if next(16) == 0 { // it no longer watches the view
+					share.Recheck(m.s, func(share.Group) bool { return false })
+				}
 				in := m.s.epoch != 0
 				again, err := share.Beat(m.s, time.Duration(next(2))*time.Hour, beat)
 				ok(err)

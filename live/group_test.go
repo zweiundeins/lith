@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -477,8 +478,8 @@ func TestGroupHeartbeatComment(t *testing.T) {
 	waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == 3 })
 }
 
-// A stream that no longer watches the view leaves its group by the second
-// heartbeat after the view's next frame, and gets nothing of the view.
+// A stream that no longer watches the view leaves its group, and gets
+// nothing of the view.
 func TestGroupUnwatch(t *testing.T) {
 	h := start(t, Options{Tick: time.Millisecond, Heartbeat: 10 * time.Millisecond, HeartbeatSignal: "_ping"})
 	h.shareMin = 2
@@ -504,6 +505,68 @@ func TestGroupUnwatch(t *testing.T) {
 		if n := strings.Count(out, `id="a"`); err != nil || n != 2+i {
 			t.Errorf("stream %d got %d frames of the view, want %d: %v", i, n, 2+i, err)
 		}
+	}
+}
+
+// A stream that shares, and one that waits to, leave the group by their next
+// heartbeat after Unwatch, and are never silent for longer than Heartbeat.
+func TestGroupUnwatchLeavesByTheNextHeartbeat(t *testing.T) {
+	const every = 20 * time.Second
+	for _, joined := range []bool{true, false} {
+		t.Run(fmt.Sprintf("joined %v", joined), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := start(t, Options{Tick: time.Millisecond, Heartbeat: every})
+				h.shareMin = 2
+				var version atomic.Int64
+				var cs []*client
+				join := func() {
+					cs = append(cs, serve(h, Spec{ID: strconv.Itoa(len(cs)), Views: []View{boardOf("a", 50, &version)}}, sse.Zstd))
+					time.Sleep(time.Second)
+				}
+				change := func() {
+					version.Add(1)
+					h.Changed([]string{"a"})
+					time.Sleep(time.Second)
+				}
+				join()
+				join()
+				join()
+				change()
+				if !joined {
+					join()
+				}
+				h.mu.Lock()
+				g := h.views["a"].group
+				h.mu.Unlock()
+				in, waiting := g.Streams()
+				if joined && in != 3 || !joined && waiting != 1 {
+					t.Fatalf("%d streams share, %d wait", in, waiting)
+				}
+				c := cs[len(cs)-1]
+				h.Unwatch(strconv.Itoa(len(cs)-1), "a")
+				if joined {
+					change()
+				}
+				n, last := len(c.bytes()), time.Now()
+				var longest time.Duration
+				for range 60 {
+					time.Sleep(time.Second)
+					if m := len(c.bytes()); m != n {
+						n, last = m, time.Now()
+					}
+					longest = max(longest, time.Since(last))
+				}
+				if longest > every {
+					t.Errorf("the stream was silent for %v", longest)
+				}
+				if in, waiting := g.Streams(); in > 3 || joined && in != 2 || waiting != 0 {
+					t.Errorf("%d streams share and %d wait after it stopped watching", in, waiting)
+				}
+				for _, c := range cs {
+					c.leave(t)
+				}
+			})
+		})
 	}
 }
 

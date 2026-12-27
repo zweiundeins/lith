@@ -20,6 +20,11 @@ func init() {
 		s.offer = offer{n: n, src: src}
 		s.offer.group, _ = g.(*group)
 	}
+	share.Recheck = func(st any, watches func(share.Group) bool) {
+		if s := st.(*Stream); s.group != nil && !watches(s.group) {
+			s.leave()
+		}
+	}
 	share.Beat = func(st any, every time.Duration, event func() []byte) (time.Duration, error) {
 		return st.(*Stream).beat(every, event)
 	}
