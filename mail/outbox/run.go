@@ -368,7 +368,7 @@ func (b *Outbox) step(ctx context.Context) (more bool, err error) {
 	case n.id == 0:
 		return false, nil
 	case !n.until.IsZero():
-		_, err := b.exec(ctx, `UPDATE lith_mail SET due = ?, reason = ? WHERE id = ? AND state = 'waiting'`, n.until.Unix(), held+n.hold, n.id)
+		_, err := b.exec(ctx, `UPDATE lith_mail SET due = ?, reason = ? WHERE id = ? AND state = 'waiting' AND due <= ?`, n.until.Unix(), held+n.hold, n.id, now.Unix())
 		return true, err
 	case n.hold != "":
 		// Every mail that the limit holds, so that List can say why.
@@ -494,7 +494,8 @@ func (b *Outbox) logFailure(m Mail, answered bool, err error) {
 	b.o.Log.Warn("mail not sent", "id", m.ID, "kind", m.Kind, "err", text)
 }
 
-// claim takes the mail for one attempt, unless another Outbox did. The next
+// claim takes the mail for one attempt, unless another Outbox did or it has
+// expired since the look. The next
 // is due after the lease or the usual wait, whichever is longer, and after
 // GiveUp there is none: an attempt that takes the process down with it never
 // gets to record, and would restart the app for ever.
@@ -504,7 +505,7 @@ func (b *Outbox) claim(ctx context.Context, id int64) (m Mail, message string, o
 		now := b.o.Now() // the writer may have been busy since the look
 		ended = false
 		var attempts int
-		err := tx.QueryRow(`SELECT attempts FROM lith_mail WHERE id = ? AND state = 'waiting' AND due <= ?`, id, now.Unix()).Scan(&attempts)
+		err := tx.QueryRow(`SELECT attempts FROM lith_mail WHERE id = ?1 AND state = 'waiting' AND due <= ?2 AND (expires = 0 OR expires > ?2)`, id, now.Unix()).Scan(&attempts)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

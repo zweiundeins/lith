@@ -1127,3 +1127,65 @@ func TestHungUp(t *testing.T) {
 		t.Errorf("%d copies in %v", tries, d)
 	}
 }
+
+// behind runs before in a command that keeps the writer busy until each of
+// fns, started in turn, waits for it: they looked at the database as it was.
+func (e *env) behind(before func(tx *writer.Tx), fns ...func()) {
+	e.t.Helper()
+	busy, free := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		e.do(func(tx *writer.Tx) error {
+			close(busy)
+			<-free
+			before(tx)
+			return nil
+		})
+	})
+	<-busy
+	for i, fn := range fns {
+		wg.Go(fn)
+		for end := time.Now().Add(10 * time.Second); e.w.Stats().Queue <= i && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(free)
+	wg.Wait()
+}
+
+// TestHoldLeavesClaim: a hold for a recipient does not end the claim that
+// another Outbox made since the look.
+func TestHoldLeavesClaim(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerRecipientHour: 1}})
+	e.queue(Mail{})
+	e.flush(0)
+	id := e.queue(Mail{})
+	e.now = e.now.Add(time.Hour - time.Second)
+	other := e.outbox(Options{})
+	e.behind(func(*writer.Tx) {}, func() {
+		if _, _, ok, err := other.claim(context.Background(), id); !ok || err != nil {
+			t.Errorf("claim: %v %v", ok, err)
+		}
+	}, func() {
+		if err := e.b.Flush(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if got := e.entry(id); !got.Due.Equal(e.now.Add(lease)) {
+		t.Errorf("claimed until %v, not %v: %+v", got.Due, e.now.Add(lease), got)
+	}
+}
+
+// TestExpiresBeforeClaim: a mail that expires while its claim waits for the
+// writer is not sent.
+func TestExpiresBeforeClaim(t *testing.T) {
+	e := setup(t, Options{})
+	id := e.queue(Mail{Data: []byte("code"), Expires: start.Add(time.Minute)})
+	e.behind(func(*writer.Tx) { e.now = start.Add(2 * time.Minute) }, func() {
+		if err := e.b.Flush(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	e.want("sent", e.texts(), "")
+	e.want("state", e.entry(id).State+" "+e.entry(id).Reason, "skipped expired")
+}
