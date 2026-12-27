@@ -1189,3 +1189,35 @@ func TestExpiresBeforeClaim(t *testing.T) {
 	e.want("sent", e.texts(), "")
 	e.want("state", e.entry(id).State+" "+e.entry(id).Reason, "skipped expired")
 }
+
+// TestPendingNotBefore: Pending returns the time that Queue was given, not
+// the end of a hold.
+func TestPendingNotBefore(t *testing.T) {
+	e := setup(t, Options{Limits: Limits{PerRecipientHour: 1}})
+	e.queue(Mail{})
+	id := e.queue(Mail{Key: "person:7"})
+	e.flush(0)
+	if got := e.entry(id); !got.Due.Equal(start.Add(time.Hour)) {
+		t.Fatalf("not held: %+v", got)
+	}
+	e.do(func(tx *writer.Tx) error {
+		m, ok, err := Pending(tx, "person:7", "test")
+		if !ok || !m.NotBefore.Equal(start) {
+			t.Errorf("%v %+v", ok, m)
+		}
+		return err
+	})
+}
+
+// TestPendingWithoutKey: mails without a key belong to nobody in particular.
+func TestPendingWithoutKey(t *testing.T) {
+	e := setup(t, Options{})
+	e.queue(Mail{})
+	e.do(func(tx *writer.Tx) error {
+		m, ok, err := Pending(tx, "", "test")
+		if ok {
+			t.Errorf("found %+v", m)
+		}
+		return err
+	})
+}

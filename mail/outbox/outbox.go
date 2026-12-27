@@ -156,8 +156,9 @@ type Mail struct {
 }
 
 // Queue stores m in the command's transaction and wakes the Outbox once the
-// command has committed. It returns the mail's ID. An address that is none is
-// no error here, where it would undo the whole command: that mail fails.
+// command has committed. It returns the mail's ID. An empty To or Kind is an
+// error, which undoes the command: check for a person without an address
+// first. A malformed address is none: that mail ends as Failed.
 func Queue(tx *writer.Tx, m Mail) (int64, error) {
 	if m.To == "" || m.Kind == "" {
 		return 0, errors.New("outbox: a mail needs To and Kind")
@@ -201,27 +202,28 @@ func fromUnix(s int64) time.Time {
 	return time.Unix(s, 0)
 }
 
-const mailColumns = `id, address, kind, key, data, urgent, secret, due, expires`
+const mailColumns = `id, address, kind, key, data, urgent, secret, not_before, expires`
 
 func scanMail(row *sql.Row, more ...any) (m Mail, ok bool, err error) {
-	var due, expires int64
-	err = row.Scan(append([]any{&m.ID, &m.To, &m.Kind, &m.Key, &m.Data, &m.Urgent, &m.Secret, &due, &expires}, more...)...)
+	var notBefore, expires int64
+	err = row.Scan(append([]any{&m.ID, &m.To, &m.Kind, &m.Key, &m.Data, &m.Urgent, &m.Secret, &notBefore, &expires}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Mail{}, false, nil
 	}
-	m.NotBefore, m.Expires = fromUnix(due), fromUnix(expires)
+	m.NotBefore, m.Expires = fromUnix(notBefore), fromUnix(expires)
 	return m, err == nil, err
 }
 
 // Pending returns the newest mail of key and kind that no attempt has
 // started on and that has not expired, so that a command can add to it with SetData instead of
-// queueing another. ok is false if there is none.
+// queueing another. ok is false if there is none, and for an empty key, whose
+// mails may be to anybody.
 func Pending(tx *writer.Tx, key, kind string) (m Mail, ok bool, err error) {
 	if err := tables(tx); err != nil {
 		return m, false, err
 	}
 	return scanMail(tx.QueryRow(`SELECT `+mailColumns+` FROM lith_mail
-		WHERE key = ? AND kind = ? AND state = 'waiting' AND attempts = 0 AND (expires = 0 OR expires > ?) ORDER BY id DESC LIMIT 1`, key, kind, time.Now().Unix()))
+		WHERE key = ? AND key != '' AND kind = ? AND state = 'waiting' AND attempts = 0 AND (expires = 0 OR expires > ?) ORDER BY id DESC LIMIT 1`, key, kind, time.Now().Unix()))
 }
 
 // SetData replaces the Data of a mail that Pending returned in the same

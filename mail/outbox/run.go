@@ -519,11 +519,9 @@ func (b *Outbox) claim(ctx context.Context, id int64) (m Mail, message string, o
 				reason = iif(reason = '', 'the process ended during each attempt', reason) WHERE id = ?`, now.Unix(), id)
 			return err
 		}
-		var notBefore int64
 		m, ok, err = scanMail(tx.QueryRow(`UPDATE lith_mail SET attempts = attempts + 1, due = ?1, reason = ''
-			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message, not_before`,
-			now.Add(max(lease, backoff(attempts+1))).Unix(), id, now.Unix()), &message, &notBefore)
-		m.NotBefore = time.Unix(notBefore, 0)
+			WHERE id = ?2 AND state = 'waiting' AND due <= ?3 RETURNING `+mailColumns+`, message`,
+			now.Add(max(lease, backoff(attempts+1))).Unix(), id, now.Unix()), &message)
 		if ok {
 			tx.Touch(Topic)
 		}
