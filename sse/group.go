@@ -433,9 +433,10 @@ func (s *Stream) leave() {
 		if g.joined--; g.joined == 0 {
 			g.close()
 		}
+		// Each time costs a frame without history or two.
+		s.need = g.every
 	}
-	// Each time costs a frame without history or two.
-	s.epoch, s.need = 0, g.every
+	s.epoch = 0
 }
 
 // beat is share.Beat.

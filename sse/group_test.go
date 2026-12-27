@@ -417,6 +417,11 @@ func TestGroupBudget(t *testing.T) {
 	if st := b.Stats(); st.Reserved > st.Limit {
 		t.Errorf("without room: %+v", st)
 	}
+	b.SetLimit(1200 << 10)
+	round()
+	if n := round(); n != len(ss) {
+		t.Errorf("%d of %d streams share once there is room again", n, len(ss))
+	}
 }
 
 // With Refuse, streams that share an encoder leave the budget's room for
