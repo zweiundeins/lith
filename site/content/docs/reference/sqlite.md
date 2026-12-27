@@ -283,6 +283,8 @@ type Querier interface {
 
 Querier is the method set for queries that \*sql.DB, \*sql.Tx and \*sql.Conn share, and \*writer.Tx as well: query code that takes a Querier serves a GET's View, a live Render and a command alike.
 
+The Scan method of a sql.Scanner must not query the transaction or connection it is scanned from, nor call Columns or ColumnTypes on its rows: database/sql holds the connection meanwhile, so the call blocks for ever, whatever its context. Query after Scan has returned.
+
 #### func QuerierFrom {#QuerierFrom}
 
 ```go

@@ -33,6 +33,10 @@ And:
 - `backup`: `RestoreIfMissing` and `Restore` fail when the replica holds WAL segments but no full image. They took it for a new database, and the app started empty.
 - `backup`: `RestoreAt` fails for a moment around which the server's clock was set back, instead of returning an older state.
 - `backup`: a restart right after the first sync goes on with its history on a storage provider that lists new objects late, instead of starting over from a full image.
+- `sqlite`: a `sql.Scanner` whose `Scan` queries the transaction it is scanned from blocks for ever, as with plain `database/sql` on this version of the driver. That began with v0.5.13, whose entry did not say so. Query after `Scan` has returned.
+- `sqlite`: since v0.5.13 an empty BLOB scans into a `[]byte` as an empty slice, not as nil: check `len(b) == 0` where you checked `b == nil`. NULL is still nil.
+- `dbmetrics`: over a driver that cannot validate or reset its connections, a connection whose transaction's context ended is closed, not used again. modernc.org/sqlite can do both.
+- `prom`, the dashboard: the texts on the streams' budget say that shared encoders count in `frames_bytes`, and that the streams sharing one show as `zstd asleep`.
 - `sse`: the encoder that streams share keeps its window when the budget is full, instead of falling to the smallest or closing, takes a larger one once room frees up, and keeps the window its other frames need after one frame larger than any window.
 - The guide on one database per account says to record an erasure and to call `Erase` again for the recorded keys at every start: a denial ends with the process, and a late relay row could bring an erased account back as an empty database. Check your app if it follows that recipe.
 - `writer`: `Tx.SchemaGen` changes with each `Exclusive`. `mail/outbox` and `events` make their tables again after one that dropped them.

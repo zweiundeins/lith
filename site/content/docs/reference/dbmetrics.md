@@ -8,7 +8,7 @@ order: 12
 
 Import path `github.com/zweiundeins/lith/dbmetrics`. Generated from the doc comments in [dbmetrics/](https://github.com/zweiundeins/lith/tree/main/dbmetrics).
 
-Wrap a connector (sql.OpenDB) or a driver (sql.Register): each query and exec goes to an Observer and, at or above the slow threshold, to the log with its SQL text, never its arguments. A query's time is the time spent in the driver, in the call and in every Next, not the caller's work between rows. The Prometheus Observer is the nested module dbmetrics/prom, so this package pulls in no metrics library.
+Wrap a connector (sql.OpenDB) or a driver (sql.Register): each query and exec goes to an Observer and, at or above the slow threshold, to the log with its SQL text, never its arguments. A query's time is the time spent in the driver, in the call and in every Next, not the caller's work between rows, nor the scans of a driver that scans straight into the caller's variables (driver.RowsColumnScanner), as modernc.org/sqlite does. The Prometheus Observer is the nested module dbmetrics/prom, so this package pulls in no metrics library.
 
 ## Constants
 
