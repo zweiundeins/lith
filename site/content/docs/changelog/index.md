@@ -8,7 +8,7 @@ order: 9
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
-## Unreleased
+## v0.6.3 (2026-12-29)
 
 Fixes from a security scan. To update an app made from the template: put the session in the key of the tab's view (`"tab:" + streamID(sid, tab)`, the topic stays), quote the version in `Taskfile.yml`'s `build`, and copy the two new lines of the `format filter` in `deploy/app.caddy`.
 
