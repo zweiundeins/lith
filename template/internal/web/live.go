@@ -58,12 +58,13 @@ type opAck struct {
 // tabView is the tab's own region, rendered from its row in tab_state as
 // signals: the page writes their text into live regions that are on the
 // page, empty, from the start (views.Content), which a screen reader
-// announces, and moves the focus to a refused field.
+// announces, and moves the focus to a refused field. Its key names the
+// session too: views with one key are one view, and a stream of another
+// session with the same tab id would get this session's row.
 func tabView(sid, tab string) live.View {
-	key := guestbook.TabTopic(tab)
 	return live.View{
-		Key:    key,
-		Topics: []string{key},
+		Key:    "tab:" + streamID(sid, tab),
+		Topics: []string{guestbook.TabTopic(tab)},
 		Render: func(ctx context.Context, tx *sql.Tx) (any, error) {
 			s, err := guestbook.Tab(ctx, tx, sid, tab)
 			if err != nil {

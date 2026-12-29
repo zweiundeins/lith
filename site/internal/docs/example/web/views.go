@@ -148,12 +148,12 @@ func presenceView(hub *live.Hub, id int64) live.View {
 // the panel's place while none is open, and as signals the newest op of
 // each op key, which ends its pending state ($_ops.<key>.ack), with
 // $_synced, which tells the page that the stream it opened has brought
-// the tab's row.
+// the tab's row. Its key names the session too, so that a stream of
+// another session with the same tab id never shares it.
 func tabView(sid, tab string) live.View {
-	key := board.TabTopic(tab)
 	return live.View{
-		Key:    key,
-		Topics: []string{key},
+		Key:    "tab:" + streamID(sid, tab),
+		Topics: []string{board.TabTopic(tab)},
 		Render: func(ctx context.Context, tx *sql.Tx) (any, error) {
 			q, _ := sqlite.QuerierFrom(ctx)
 			s, err := board.Tab(ctx, q, sid, tab)

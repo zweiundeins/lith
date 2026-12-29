@@ -104,14 +104,13 @@ Each level costs a commit a little more. The hub records a version for each topi
 
 ## Views of a tab and of a session
 
-What differs per viewer goes into a small view keyed by the tab, or by the session. The tab's view renders the tab's row: why its last action changed nothing, and the op id that ends the page's pending state, as signals:
+What differs per viewer goes into a small view keyed by the session and the tab, or by the session. A key of the tab id alone would be one view for two sessions that send the same tab id, and one would get the other's row. The tab's view renders the tab's row: why its last action changed nothing, and the op id that ends the page's pending state, as signals:
 
 ```go source=site/internal/docs/example/web/views.go
 func tabView(sid, tab string) live.View {
-	key := board.TabTopic(tab)
 	return live.View{
-		Key:    key,
-		Topics: []string{key},
+		Key:    "tab:" + streamID(sid, tab),
+		Topics: []string{board.TabTopic(tab)},
 		Render: func(ctx context.Context, tx *sql.Tx) (any, error) {
 			q, _ := sqlite.QuerierFrom(ctx)
 			s, err := board.Tab(ctx, q, sid, tab)
@@ -254,10 +253,9 @@ A tab that can show any route keeps the route in its row, and one view keyed by 
 
 ```go
 func tabView(sid, tab string) live.View {
-	key := "tab:" + tab
 	return live.View{
-		Key:    key,
-		Topics: []string{key}, // the tab's row, with its route
+		Key:    "tab:" + streamID(sid, tab), // the session too: views with one key are one view
+		Topics: []string{"tab:" + tab},      // the tab's row, with its route
 		Render: func(ctx context.Context, tx *sql.Tx) (any, error) {
 			q, _ := sqlite.QuerierFrom(ctx)
 			st, err := queries.Tab(ctx, q, sid, tab)

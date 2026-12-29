@@ -1003,10 +1003,9 @@ no Watch, no route in the key.
 
 ```go
 func tabView(sid, tab string) live.View {
-	key := "tab:" + tab
 	return live.View{
-		Key:    key,
-		Topics: []string{key}, // the tab's row, with its route
+		Key:    "tab:" + streamID(sid, tab), // the session too: views with one key are one view
+		Topics: []string{"tab:" + tab},      // the tab's row, with its route
 		Render: func(ctx context.Context, tx *sql.Tx) (any, error) {
 			q, _ := sqlite.QuerierFrom(ctx)
 			st, err := queries.Tab(ctx, q, sid, tab)

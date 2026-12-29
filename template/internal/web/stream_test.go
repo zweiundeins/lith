@@ -269,6 +269,22 @@ func TestSignNeedsAStream(t *testing.T) {
 	next(t, events, "<p>Hello</p>")
 }
 
+// TestTabViewIsTheSessionsOwn opens the streams of two sessions with the
+// same tab id: the outcome of one's action reaches only its own stream.
+func TestTabViewIsTheSessionsOwn(t *testing.T) {
+	base := start(t)
+	ada, bob := client(t, base), client(t, base)
+	adas := listen(t, ada, base+"/stream?tab=tab1", nil)
+	next(t, adas, `"sign":{"ack":"","refused":false,`)
+	bobs := listen(t, bob, base+"/stream?tab=tab1", nil)
+	next(t, bobs, `"sign":{"ack":"","refused":false,`)
+	if code := post(t, ada, base+"/cmd/sign", `{"tab":"tab1","op":"op1","name":"Ada","message":"Hello"}`); code != http.StatusNoContent {
+		t.Fatalf("sign: %d", code)
+	}
+	next(t, adas, `"ack":"op1"`)
+	none(t, bobs, `"ack":"op1"`, 300*time.Millisecond)
+}
+
 // TestSlowLink checks the page's part of a slow link: it asks for
 // Chromium's network hints, and its stream sends Save-Data: on at the same
 // URL when the page measured a slow link; such a stream brings the same
