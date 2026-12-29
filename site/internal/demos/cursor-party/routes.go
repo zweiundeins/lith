@@ -30,7 +30,11 @@ func mount(k *demo.Kit) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
-		v, _ := demo.Who(r, req.Tab)
+		v, ok := demo.Who(r, req.Tab)
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest) // no open stream yet: the page's next move replaces this one
+			return
+		}
 		cmd := Move{Viewer: v, A: req.A, X: req.X, Y: req.Y, Seq: req.Seq, At: time.Now()}
 		if err := cmd.Validate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest) // the page sends only moves that pass

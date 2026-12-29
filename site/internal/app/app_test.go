@@ -70,6 +70,15 @@ func TestPages(t *testing.T) {
 	if res, _ := get(t, c, base+"/docs/concepts/"); res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/docs/concepts" {
 		t.Errorf("/docs/concepts/: %d to %q", res.StatusCode, res.Header.Get("Location"))
 	}
+	if res, _ := get(t, c, base+"/demos/guestbook/"); res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/demos/guestbook" {
+		t.Errorf("/demos/guestbook/: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	// A path that decodes to one of another host never redirects there.
+	for _, path := range []string{"/demos/..%2F%5Cexample.com/", "/docs/..%2F%5Cexample.com/", "/docs/..%2F%2Fexample.com/", "/demos/nope/", "/docs/nope/"} {
+		if res, _ := get(t, c, base+path); res.StatusCode != http.StatusNotFound || res.Header.Get("Location") != "" {
+			t.Errorf("%s: %d to %q", path, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
 	// The theme and the corners come from their cookies.
 	req, _ := http.NewRequest("GET", base+"/docs", nil)
 	req.AddCookie(&http.Cookie{Name: "lith-theme", Value: "light"})

@@ -178,7 +178,14 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /demos", s.demoIndex)
 	mux.HandleFunc("GET /demos/{slug}", s.demoPage)
 	mux.HandleFunc("GET /demos/{slug}/{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/demos/"+r.PathValue("slug"), http.StatusMovedPermanently)
+		// Only to a demo there is: a slug can decode to "../\host", and
+		// the redirect would leave the site.
+		d := s.demo(r.PathValue("slug"))
+		if d == nil {
+			s.notFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/demos/"+d.Slug, http.StatusMovedPermanently)
 	})
 	mux.HandleFunc("GET /demos/{slug}/stream", s.demoStream)
 	mux.HandleFunc("POST /pace", s.pace)
@@ -428,14 +435,14 @@ func island(slug string, c templ.Component) templ.Component {
 
 // doc is a page of the docs.
 func (s *Server) doc(w http.ResponseWriter, r *http.Request) {
-	if p := r.URL.Path; len(p) > len("/docs") && strings.HasSuffix(p, "/") {
-		http.Redirect(w, r, strings.TrimRight(p, "/"), http.StatusMovedPermanently)
-		return
-	}
 	d := s.docsFor()
-	p := d.Page(r.URL.Path)
+	p := d.Page(strings.TrimRight(r.URL.Path, "/"))
 	if p == nil {
 		s.notFound(w, r)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/") {
+		http.Redirect(w, r, p.Path, http.StatusMovedPermanently) // the page's own path, never the request's
 		return
 	}
 	title := p.Title

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,10 @@ func TestCursorPartyStream(t *testing.T) {
 	next(t, events, `id="cursor-party-cursors"`)
 	next(t, events, `--cursor-party-here:1;`)
 
+	if code := post(t, c, base+"/cmd/cursor-party/move", `{"tab":"tab2","x":0.5,"y":0.5,"seq":1}`); code != http.StatusBadRequest {
+		t.Fatalf("a move of a tab without a stream: %d, want 400", code)
+	}
+	listen(t, c, base+"/demos/guestbook/stream?tab=tab2") // not the party's, whose counter stays at 1
 	id, name, _ := cursorparty.Identity("tab2")
 	move := func(seq int, x, y float64) int {
 		return post(t, c, base+"/cmd/cursor-party/move", fmt.Sprintf(`{"tab":"tab2","x":%g,"y":%g,"seq":%d}`, x, y, seq))
@@ -256,7 +261,7 @@ func tabCursor(t *testing.T, p *browser.Page) string {
 //
 //	go test ./internal/app -run '^$' -bench CursorPartyMove
 func BenchmarkCursorPartyMove(b *testing.B) {
-	a, _ := apptest.Start(b)
+	a, base := apptest.Start(b, func(c *app.Config) { c.MaxStreams = 2100 })
 	h := a.Handler()
 	type tab struct {
 		cookie, addr, id string
@@ -267,6 +272,36 @@ func BenchmarkCursorPartyMove(b *testing.B) {
 		sid := make([]byte, 32)
 		rand.Read(sid)
 		tabs[i] = tab{cookie: "sid=" + base64.RawURLEncoding.EncodeToString(sid), addr: fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255), id: fmt.Sprintf("bench-%d", i)}
+	}
+	// A move needs its tab's open stream: the guestbook's, which a move
+	// writes nothing to.
+	var opened sync.WaitGroup
+	slots := make(chan struct{}, 100)
+	for _, t := range tabs {
+		opened.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			r, _ := http.NewRequestWithContext(b.Context(), "GET", base+"/demos/guestbook/stream?tab="+t.id, nil)
+			r.Header.Set("X-Forwarded-For", t.addr)
+			r.Header.Set("Cookie", t.cookie)
+			r.Header.Set("Accept-Encoding", "identity")
+			res, err := http.DefaultClient.Do(r)
+			if err != nil {
+				b.Error(err)
+				return
+			}
+			if res.StatusCode != http.StatusOK {
+				b.Errorf("the stream of %s: %d", t.id, res.StatusCode)
+			}
+			go func() {
+				io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+			}()
+		})
+	}
+	opened.Wait()
+	if b.Failed() {
+		return
 	}
 	b.ReportAllocs()
 	i := 0
