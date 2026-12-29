@@ -16,17 +16,21 @@ app.example.com {
 		}
 		# A tab id lets whoever has it pace or end that tab's stream: the
 		# log keeps a hash of it. Page-Path, the page's address with its
-		# query, stays out too. A secret in an address of your own, such as a
-		# sign-in link's token, needs a filter here for request>uri and
+		# query, stays out too, and so do the signals a @get sends in
+		# its datastar parameter and the address a redirect goes to. A
+		# secret in an address of your own, such as a sign-in link's
+		# token, needs a filter here for request>uri and
 		# request>headers>Referer.
 		format filter {
 			wrap json
 			fields {
 				request>uri query {
 					hash tab
+					delete datastar
 				}
 				request>headers>Tab-Id delete
 				request>headers>Page-Path delete
+				resp_headers>Location delete
 			}
 		}
 	}

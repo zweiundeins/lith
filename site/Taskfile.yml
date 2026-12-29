@@ -56,7 +56,7 @@ tasks:
     env:
       CGO_ENABLED: '0'
     cmds:
-      - go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o {{.BIN}} ./cmd/lith-site
+      - go build -trimpath -ldflags {{printf "-s -w -X main.version=%s" .VERSION | shellQuote}} -o {{.BIN}} ./cmd/lith-site
 
   fonts:
     desc: Subset the fonts in fonts/ to the characters of fonts/unicodes.txt, as woff2 in internal/web/static/fonts (fonttools on Python 3.12, pinned, through uvx)

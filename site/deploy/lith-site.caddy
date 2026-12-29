@@ -15,16 +15,20 @@ lith.zweiundeins.gmbh {
 		}
 		# A tab id lets whoever has it pace or end that tab's stream: the
 		# log keeps a hash of it. Page-Path repeats the page's address,
-		# which the page's own request logged. No address of the site holds
-		# a secret, so request>uri and request>headers>Referer stay.
+		# which the page's own request logged. The signals of a @get (its
+		# datastar parameter) and the address a redirect goes to stay out,
+		# as in the template. No address of the site holds a secret, so
+		# request>uri and request>headers>Referer stay.
 		format filter {
 			wrap json
 			fields {
 				request>uri query {
 					hash tab
+					delete datastar
 				}
 				request>headers>Tab-Id delete
 				request>headers>Page-Path delete
+				resp_headers>Location delete
 			}
 		}
 	}
