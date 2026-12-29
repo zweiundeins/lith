@@ -406,7 +406,7 @@ func (h *Hub) publish(t *tick, starved bool) {
 	}
 	for i, err := range t.errs {
 		if err != nil {
-			h.log.Error("live: render", "view", t.views[i].key, "err", err)
+			h.log.Error("live: render", "view", logID(t.views[i].key), "err", err)
 		}
 	}
 }
@@ -705,7 +705,7 @@ func (l *limit) fire() {
 
 func (l *limit) overrun(key string) {
 	if l.run.Err() == nil {
-		l.h.log.Warn("live: render overrun", "view", key, "timeout", l.h.renderTimeout)
+		l.h.log.Warn("live: render overrun", "view", logID(key), "timeout", l.h.renderTimeout)
 	}
 }
 

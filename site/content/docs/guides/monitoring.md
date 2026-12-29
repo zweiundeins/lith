@@ -154,7 +154,7 @@ A refusal returned from `Apply` counts as a failure, so an app that refuses ofte
 This site logs slog JSON on stdout, one object per line; the template logs slog's text format. systemd's journal keeps both, and Alloy ships them to Loki with slog's level as a label ([below](#drop-in-files-for-a-shared-host)). The lines worth an alert or a look:
 
 - `live: tick overrun` with `n`, `p50`, `p95`, `p99` and `max`: the hub samples every tick for 20 s after one overruns, then logs this line. A p99 that stays above the tick means a tick holds too much work: a view that renders too often, or renders too slowly.
-- `live: render` with the view's key and the error, and `live: render overrun` for a render past `RenderTimeout`.
+- `live: render` with the view's key and the error, and `live: render overrun` for a render past `RenderTimeout`. In a key and in a stream's id, `live` logs a session or tab id as the first 8 hex digits of its SHA-256, the same digits that Caddy's `hash` filter writes to the access log.
 - `writer: batch failed`, `writer: command panicked` with its stack, and `writer: command failed` for a `Send` without `OnSendError`.
 - `writer: slow command, every other command waits` with the command's type, once a command has run for `Options.SlowCommand` (5 s), and `writer: slow command ended` with the time it took.
 - `events: projector failed, retrying` at Warn for each failure of a catch-up projector's event, `events: projector parked` with the error once it stops, and `events: rebuild batch failed`.

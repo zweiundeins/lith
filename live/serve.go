@@ -712,7 +712,7 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 			}
 			b, ok := o.f.([]byte)
 			if !ok {
-				h.log.Error("live: a frame is not []byte and the stream has no Write", "view", o.w.v.key, "type", fmt.Sprintf("%T", o.f))
+				h.log.Error("live: a frame is not []byte and the stream has no Write", "view", logID(o.w.v.key), "type", fmt.Sprintf("%T", o.f))
 				continue
 			}
 			parts = append(parts, b)
@@ -735,7 +735,7 @@ func (h *Hub) pump(ctx context.Context, s *stream, st *sse.Stream, lead [][]byte
 			}
 			b, ok := n.value.([]byte)
 			if !ok {
-				h.log.Error("live: a notice is not []byte and the stream has no Write", "key", n.key, "type", fmt.Sprintf("%T", n.value))
+				h.log.Error("live: a notice is not []byte and the stream has no Write", "key", logID(n.key), "type", fmt.Sprintf("%T", n.value))
 				continue
 			}
 			parts = append(parts, b)

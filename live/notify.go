@@ -399,7 +399,7 @@ func (h *Hub) unsent(s *stream) [][]byte {
 		if b, ok := n.value.([]byte); ok {
 			out = append(out, b)
 		} else {
-			h.log.Warn("live: a notice that is not []byte is dropped as the hub stops", "key", n.key)
+			h.log.Warn("live: a notice that is not []byte is dropped as the hub stops", "key", logID(n.key))
 		}
 	}
 	return out
@@ -410,7 +410,7 @@ func (h *Hub) unsent(s *stream) [][]byte {
 func (h *Hub) stopEvents(spec Spec) (events [][]byte) {
 	defer func() {
 		if p := recover(); p != nil {
-			h.log.Error("live: Options.Stopping panicked", "stream", spec.ID, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			h.log.Error("live: Options.Stopping panicked", "stream", logID(spec.ID), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
 			events = nil
 		}
 	}()

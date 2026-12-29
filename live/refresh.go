@@ -81,7 +81,7 @@ func (h *Hub) refresh(ctx context.Context, r *http.Request, spec Spec) (events [
 	defer wait.Stop()
 	busy := func() {
 		h.refreshesBusy.Add(1)
-		h.refreshLog(logBusy, slog.LevelWarn, "live: no slot for a refresh within RefreshWait, the stream goes on without it", "stream", spec.ID, "page", spec.Page)
+		h.refreshLog(logBusy, slog.LevelWarn, "live: no slot for a refresh within RefreshWait, the stream goes on without it", "stream", logID(spec.ID), "page", spec.Page)
 	}
 	// The client's own slot comes first: a client that reports a build of
 	// its choosing on every stream holds one of the shared slots at most.
@@ -143,18 +143,18 @@ func (h *Hub) refresh(ctx context.Context, r *http.Request, spec Spec) (events [
 		return nil, nil // the client left, or the hub stops
 	case errors.Is(res.err, context.DeadlineExceeded):
 		h.refreshTimeouts.Add(1)
-		h.refreshLog(logTimeout, slog.LevelWarn, "live: Spec.Refresh ran past RenderTimeout, the stream goes on without it", "stream", spec.ID, "page", spec.Page)
+		h.refreshLog(logTimeout, slog.LevelWarn, "live: Spec.Refresh ran past RenderTimeout, the stream goes on without it", "stream", logID(spec.ID), "page", spec.Page)
 		return nil, nil
 	case res.err != nil:
 		h.refreshErrors.Add(1)
-		h.refreshLog(logError, slog.LevelError, "live: Spec.Refresh failed, the stream goes on without it", "stream", spec.ID, "page", spec.Page, "err", res.err)
+		h.refreshLog(logError, slog.LevelError, "live: Spec.Refresh failed, the stream goes on without it", "stream", logID(spec.ID), "page", spec.Page, "err", res.err)
 		return nil, nil
 	}
 	if spec.Reconnect != "" {
 		for _, ev := range res.events {
 			if holdsID(ev, spec.Reconnect) {
 				h.refreshesGuarded.Add(1)
-				h.refreshLog(logGuarded, slog.LevelWarn, "live: a refresh holds the stream's element, which would open a second stream; it is skipped: morph a container without it", "stream", spec.ID, "page", spec.Page, "element", spec.Reconnect)
+				h.refreshLog(logGuarded, slog.LevelWarn, "live: a refresh holds the stream's element, which would open a second stream; it is skipped: morph a container without it", "stream", logID(spec.ID), "page", spec.Page, "element", spec.Reconnect)
 				return nil, nil
 			}
 		}
