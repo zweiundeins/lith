@@ -37,6 +37,10 @@
 // the space, and in the WAL and a replica as long as those keep old pages. What
 // protects a sign-in link is that the link itself runs out, or that it never
 // is in Data: Options.Render can make the token as the mail goes out.
+//
+// Sent says that the mail server accepted the mail, not that the address
+// exists: many servers accept any recipient from a signed-in sender, and a
+// bounce comes later, as a mail to the sender, which the outbox never sees.
 package outbox
 
 import (

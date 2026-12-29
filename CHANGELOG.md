@@ -2,6 +2,17 @@
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
+## Unreleased
+
+Fixes from a security scan. To update an app made from the template: put the session in the key of the tab's view (`"tab:" + streamID(sid, tab)`, the topic stays), quote the version in `Taskfile.yml`'s `build`, and copy the two new lines of the `format filter` in `deploy/app.caddy`.
+
+- `live`: the log names views, streams and notices without the session and tab ids in their keys. A run of 20 or more letters, digits, `-` and `_` with a digit or a capital in it is logged as the first 8 hex digits of its SHA-256, the same digits that Caddy's `hash` filter writes. Short names and row ids, such as `board:42`, stay readable.
+- Template, docs and skill: the tab's view has the session in its key. Views with one key are one view, so a stream of another session that sent the same tab id got the first session's outcome.
+- Template: `task build` quotes the version it takes from the git tag, so that a tag's name cannot run a command in the shell.
+- Template: the access log leaves out the address a redirect goes to (`resp_headers>Location delete`), which can hold a token, and the signals a `@get` sends in its `datastar` parameter (`delete datastar`).
+- `mail/outbox`: the docs say what `Sent` means behind a server that accepts any recipient.
+- Site: `/demos/<slug>/` and `/docs/<page>/` redirect only to a demo or a page there is; an encoded path could send a visitor to another host. A cursor party move needs its tab's open stream, as every other demo action does.
+
 ## v0.6.2 (2026-12-27)
 
 To change in an app made from the template:

@@ -33,6 +33,8 @@ Run one Outbox per database. While two processes overlap in a deploy both may ru
 
 A Secret mail's Data is wiped from its row once the mail is done, and Forget deletes rows, but their bytes stay in the database file until SQLite reuses the space, and in the WAL and a replica as long as those keep old pages. What protects a sign-in link is that the link itself runs out, or that it never is in Data: Options.Render can make the token as the mail goes out.
 
+Sent says that the mail server accepted the mail, not that the address exists: many servers accept any recipient from a signed-in sender, and a bounce comes later, as a mail to the sender, which the outbox never sees.
+
 ## Constants
 
 ```go
