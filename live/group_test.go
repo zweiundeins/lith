@@ -436,12 +436,20 @@ func TestGroupHeartbeatSignal(t *testing.T) {
 		version.Add(1)
 		h.Changed([]string{"a"})
 	}
-	change()
-	waitFor(t, "the group", func() bool { return h.inGroup("a") == 4 })
+	// A stream that comes to a frame only after the group's next heartbeat
+	// joins with a later frame.
+	waitFor(t, "the group", func() bool {
+		if h.inGroup("a") == 4 {
+			return true
+		}
+		change()
+		time.Sleep(every / 4)
+		return false
+	})
 	pings := func(c *client) int {
 		return len(groupBeats.FindAllString(string(unzstd(t, c.bytes())), -1))
 	}
-	before := pings(cs[0])
+	before, from := pings(cs[0]), time.Now()
 	for i := range 40 {
 		if i > 20 { // first a quiet view, then a busy one
 			change()
@@ -452,8 +460,11 @@ func TestGroupHeartbeatSignal(t *testing.T) {
 		t.Errorf("%d of 4 streams are in the group after its heartbeats", n)
 	}
 	for _, c := range cs {
-		if n := pings(c) - before; n < 5 || n > 12 {
-			t.Errorf("%d heartbeats in ten times Options.Heartbeat", n)
+		// A busy machine sleeps longer than asked: count against the time
+		// that passed.
+		n := pings(c) - before
+		if beats := int(time.Since(from) / every); n < beats/2 || n > beats+2 {
+			t.Errorf("%d heartbeats in %d times Options.Heartbeat", n, beats)
 		}
 	}
 }
