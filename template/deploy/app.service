@@ -47,7 +47,9 @@ TasksMax=256
 # An app that calls out (mail, object storage) replaces PrivateNetwork and
 # IPAddressDeny=any with IPAddressDeny=localhost link-local and, for DNS
 # through systemd-resolved, IPAddressAllow=127.0.0.53 127.0.0.54: the rest
-# of loopback stays closed.
+# of loopback stays closed, for connections that come in too. So Caddy
+# reaches the app through the Unix socket, or through a loopback port that
+# systemd holds and passes in, as app-metrics.socket does for Prometheus.
 PrivateNetwork=yes
 IPAddressDeny=any
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

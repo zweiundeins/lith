@@ -2,7 +2,7 @@
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
-## Unreleased
+## v0.6.4 (2027-01-01)
 
 Fixes from a second security scan, about clients that send too much, read too little or come from many addresses.
 
