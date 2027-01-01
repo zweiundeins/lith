@@ -125,15 +125,19 @@ func TestInFlight(t *testing.T) {
 			t.Errorf("%s got %d, want %d", client, res.StatusCode, want)
 		}
 	}
+	var held []net.Conn
 	for range 2 {
-		open("203.0.113.1")
+		held = append(held, open("203.0.113.1"))
 		<-entered
 	}
 	refused("203.0.113.1", http.StatusTooManyRequests)
-	open("203.0.113.2")
+	held = append(held, open("203.0.113.2"))
 	<-entered
 	refused("203.0.113.3", http.StatusServiceUnavailable)
 	close(hold)
+	for _, c := range held {
+		io.WriteString(c, strings.Repeat("x", 100))
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		f.mu.Lock()
@@ -146,6 +150,49 @@ func TestInFlight(t *testing.T) {
 			t.Fatalf("%d requests and %d clients still count", n, left)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestInFlightCountsAMissingBody: a request that its handler refused without
+// reading the body counts while the server waits for that body.
+func TestInFlightCountsAMissingBody(t *testing.T) {
+	f := &InFlight{PerClient: 2}
+	srv := httptest.NewUnstartedServer(f.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})))
+	srv.Config.ReadTimeout = time.Second
+	srv.Start()
+	t.Cleanup(srv.Close)
+	post := func(body string) net.Conn {
+		return dial(t, srv.Listener.Addr().String(), "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n"+body)
+	}
+	status := func(c net.Conn) int {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		res, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode
+	}
+	a, b := post(""), post("")
+	for range 200 {
+		f.mu.Lock()
+		n := f.open
+		f.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := status(post("body")); got != http.StatusTooManyRequests {
+		t.Errorf("a third request got %d, want 429", got)
+	}
+	if got := [2]int{status(a), status(b)}; got != [2]int{403, 403} {
+		t.Errorf("the two without their bodies got %v after the timeout", got)
+	}
+	if got := status(post("body")); got != http.StatusForbidden {
+		t.Errorf("a request after them got %d, want 403", got)
 	}
 }
 

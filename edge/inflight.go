@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -45,8 +46,22 @@ func (f *InFlight) Handler(next http.Handler) http.Handler {
 		}
 		defer f.release(client)
 		next.ServeHTTP(w, r)
+		drain(r)
 	})
 }
+
+// drain reads the rest of a body that the handler left, such as one it
+// refused. Over HTTP/1.1 net/http does the same after the handler, before
+// it answers: here the request still counts while the body does not arrive.
+func drain(r *http.Request) {
+	if r.ProtoMajor != 1 || r.ContentLength == 0 || r.ContentLength > maxDrain || r.Header.Get("Expect") != "" {
+		return // no body, or one net/http does not wait for
+	}
+	io.CopyN(io.Discard, r.Body, maxDrain)
+}
+
+// maxDrain is the longest rest of a body that net/http reads.
+const maxDrain = 256 << 10
 
 func (f *InFlight) take(client string) int {
 	f.mu.Lock()
