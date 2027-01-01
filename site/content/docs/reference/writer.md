@@ -82,6 +82,14 @@ func PruneOnce(age time.Duration) Command
 
 PruneOnce returns a command that forgets the keys Once and OnceResult recorded more than age ago. Send it now and then, hourly with an age of a day, say.
 
+#### func PruneOnceTo {#PruneOnceTo}
+
+```go
+func PruneOnceTo(age time.Duration, n int) Command
+```
+
+PruneOnceTo is PruneOnce that also keeps at most the newest n keys of Once and of OnceResult each (0: any number), for an app whose visitors need no account: age alone lets a day's keys grow without a bound. A key it forgets runs its command again, so n is far more than the actions in the time a page retries one.
+
 ### type Func {#Func}
 
 ```go

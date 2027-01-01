@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/zweiundeins/lith/dbmetrics"
 	dbprom "github.com/zweiundeins/lith/dbmetrics/prom"
+	"github.com/zweiundeins/lith/edge"
 	"github.com/zweiundeins/lith/live"
 	"github.com/zweiundeins/lith/prom"
 	"github.com/zweiundeins/lith/writer"
@@ -88,4 +89,13 @@ func metricsListen(flagValue, addr string) (string, error) {
 		return "", fmt.Errorf("-metrics %s: the metrics listen on loopback only", flagValue)
 	}
 	return flagValue, nil
+}
+
+// metricsListener is the socket that systemd passes as "metrics"
+// (deploy/app-metrics.socket), else one on addr, or nil without either.
+func metricsListener(addr string) (net.Listener, error) {
+	if ln, err := edge.Inherited("metrics"); ln != nil || err != nil || addr == "" {
+		return ln, err
+	}
+	return net.Listen("tcp", addr)
 }

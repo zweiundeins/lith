@@ -8,6 +8,36 @@ order: 9
 
 Until 1.0, a minor release may change the API; its entry says what to change in an app.
 
+## Unreleased
+
+Fixes from a second security scan, about clients that send too much, read too little or come from many addresses.
+
+To change in an app made from the template, the first two without waiting for this release:
+
+- Set `MaxHeaderBytes: 32 << 10` on the public `http.Server` in `cmd/app/main.go`. Go's default is 1 MB for each request, so a few hundred requests can take the app's memory.
+- Leave the request's path out of the 404 page, its canonical link included.
+- Serve `edge.BoundWrites(ln, 0)` instead of `ln`, and put `edge.InFlight` around the chain and the static files.
+- Move the metrics to a socket that systemd holds: copy `deploy/app-metrics.socket`, the new network part of `deploy/app.service`, `metricsListener` and `TestMetricsPort`. Until then the unit may connect to everything on the host's loopback, Caddy's admin API included, and with it a stolen deploy key can take over every site on the host. Deploy the new binary before the units; `deploy/README.md` has the steps.
+
+And:
+
+- `sse`, `live`: a HEAD request on a stream's route gets the headers and ends. It opened a stream without an end, and behind a proxy the next visitor's request waited on the same connection. `sse.Open` returns the new `sse.ErrHead` for it.
+- `sse`: `ReadSignalsLimit` keeps its limit for GET, HEAD and DELETE too, and the template's stream takes 8 KiB of signals.
+- `edge`: `BoundWrites` gives each 64 KiB of an answer 30 s to go out, the end of a stream's response included, so a client that stops reading loses its connection. It leaves the streams' own deadlines alone.
+- `edge`: `InFlight` caps the requests open at once, for everyone and per client, and refuses before it reads a body.
+- `edge`: `Inherited` takes a listener from a systemd `.socket` unit.
+- `edge`: `Compress` gives its encoder back before the client has read the body.
+- `edge`, `live`: an IPv6 client counts under its /56 and /48 as well as its /64, in the rate limits, `InFlight` and `MaxStreamsPerClient`. Those may hold four and eight times the limit. One subscriber with a /48 could take every stream.
+- `edge`: the rate limiter and the sessions keep a copy of their key, not the whole Cookie header.
+- `edge`: the temporary files of a parsed upload are deleted when the request ends. They stayed on the disk whenever a middleware had copied the request.
+- `edge`, `sse`: `Accept-Encoding` is read once, and one over 1 KB accepts nothing.
+- `mail`: an address over 254 bytes, or with a part over 63 characters in its domain, is refused before any work on it. A huge one could stop the app's only writer.
+- `mail`: `SMTP` ends a session in which the server sends more than 256 KB.
+- `events`: a projector reads at most 4 MiB of events at a time, one event at least.
+- `writer`: `PruneOnceTo` also keeps at most a number of keys.
+- Skill: the recipe for a stream per person sets `Spec.Client`, and the checklist has the limits above.
+- Site: the same changes, and the sweep keeps at most 50,000 tab states and op ids.
+
 ## v0.6.3 (2026-12-29)
 
 Fixes from a security scan. To update an app made from the template: put the session in the key of the tab's view (`"tab:" + streamID(sid, tab)`, the topic stays), quote the version in `Taskfile.yml`'s `build`, and copy the two new lines of the `format filter` in `deploy/app.caddy`.

@@ -38,6 +38,10 @@ func Parse(s string) (*mail.Address, error) {
 // mail.ParseAddress takes off, eve%evil.example@example.com and
 // evil.example!eve@example.com, which a server for example.com may send on.
 func Clean(a string) (string, error) {
+	// Before any work on it: RFC 5321 has room for 254 bytes.
+	if len(a) > maxAddress {
+		return "", errTooLong
+	}
 	at := strings.LastIndexByte(a, '@')
 	if at < 0 || !utf8.ValidString(a) {
 		return "", fmt.Errorf("%q is no address", a)
@@ -53,8 +57,15 @@ func Clean(a string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%q: %w", a, err)
 	}
+	if at+1+len(domain) > maxAddress {
+		return "", errTooLong
+	}
 	return a[:at+1] + domain, nil
 }
+
+const maxAddress = 254
+
+var errTooLong = errors.New("the address is longer than 254 bytes")
 
 // ascii returns a domain with each label that is not ASCII in its xn-- form
 // (RFC 5891). A label with a combining mark, which would first have to be
@@ -63,6 +74,11 @@ func ascii(domain string) (string, error) {
 	labels := strings.Split(domain, ".")
 	for i, l := range labels {
 		plain := !strings.ContainsFunc(l, func(r rune) bool { return r >= 0x80 })
+		// Each character takes a byte or more in the xn-- form, whose
+		// encoding takes time in the square of the label's length.
+		if utf8.RuneCountInString(l) > 63 {
+			return "", errLabel
+		}
 		if !plain {
 			l = strings.ToLower(l)
 		}
@@ -75,11 +91,13 @@ func ascii(domain string) (string, error) {
 			labels[i] = "xn--" + punycode(l)
 		}
 		if len(labels[i]) > 63 {
-			return "", errors.New("the domain has a label of more than 63 characters")
+			return "", errLabel
 		}
 	}
 	return strings.Join(labels, "."), nil
 }
+
+var errLabel = errors.New("the domain has a label of more than 63 characters")
 
 // punycode encodes a label as RFC 3492 says, section 6.3.
 func punycode(label string) string {

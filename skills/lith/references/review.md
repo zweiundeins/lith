@@ -205,6 +205,16 @@ pattern matches.
   stands in front of (its own public port, a "proxied" flag turned off) wraps
   its handler in `edge.NoProxies`, or any local process names any client over
   loopback; it replaces a hand-written filter that deletes the headers.
+- `rg -n 'http\.Server\{' -A12 --type go`: the public server sets
+  `MaxHeaderBytes` (32 KiB) and serves `edge.BoundWrites(ln, 0)`, with
+  `edge.InFlight` around its handler. Without them a few hundred requests
+  with 1 MB of headers, or clients that never read their page, take the
+  unit's memory.
+- `rg -n 'URL\.Path|RequestURI' -g '*.go' -g '*.templ'`: no page repeats the
+  request's path, a 404 page's canonical link included.
+- `rg -n 'IPAddressAllow=.*localhost|PrivateNetwork' deploy/`: the unit does
+  not reach the host's loopback, where Caddy's admin API listens. Its metrics
+  come in through a `.socket` unit.
 - `rg -n '\.Allow\((edge\.SessionID|sid\b|v\.Session)' --type go`: a
   session id is no limiter key on its own. A client mints a new one with
   every request that sends no cookie, so each limit by session needs a limit

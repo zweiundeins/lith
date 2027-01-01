@@ -109,18 +109,22 @@ func serve(args []string) error {
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		// Cookies, and the signals a @get sends in its address. Go's default,
+		// 1 MB, lets a few hundred requests take the unit's memory.
+		MaxHeaderBytes: 32 << 10,
 		// ReadTimeout ends a body that does not arrive, on every route, read
 		// or not, and leaves streams alone. No WriteTimeout: a stream gives
-		// each of its writes a deadline.
+		// each of its writes a deadline, and edge.BoundWrites the others.
 	}
 	var msrv *http.Server
-	if maddr != "" {
-		mln, err := net.Listen("tcp", maddr)
-		if err != nil {
-			ln.Close()
-			return errors.Join(fmt.Errorf("metrics: %w", err), a.Close())
-		}
-		msrv = &http.Server{Handler: metricsMux(a.Metrics()), ReadHeaderTimeout: 5 * time.Second}
+	mln, err := metricsListener(maddr)
+	if err != nil {
+		ln.Close()
+		return errors.Join(fmt.Errorf("metrics: %w", err), a.Close())
+	}
+	if mln != nil {
+		maddr = mln.Addr().String()
+		msrv = &http.Server{Handler: metricsMux(a.Metrics()), ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 		go func() {
 			if err := msrv.Serve(mln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Error("metrics", "err", err)
@@ -130,7 +134,7 @@ func serve(args []string) error {
 
 	a.Start()
 	served := make(chan error, 1)
-	go func() { served <- srv.Serve(ln) }()
+	go func() { served <- srv.Serve(edge.BoundWrites(ln, 0)) }()
 	log.Info("serving", "addr", *addr, "metrics", maddr, "db", *dbPath, "version", buildVersion(),
 		"proxy_headers_from", edge.TrustedProxies(ln.Addr()))
 	select {
@@ -192,6 +196,15 @@ func metricsListen(flagValue, addr string) (string, error) {
 		return "", fmt.Errorf("-metrics %s: the metrics listen on loopback only", flagValue)
 	}
 	return flagValue, nil
+}
+
+// metricsListener is the socket that systemd passes as "metrics"
+// (deploy/lith-site-metrics.socket), else one on addr, or nil without either.
+func metricsListener(addr string) (net.Listener, error) {
+	if ln, err := edge.Inherited("metrics"); ln != nil || err != nil || addr == "" {
+		return ln, err
+	}
+	return net.Listen("tcp", addr)
 }
 
 // listen opens host:port, or unix:/path: a socket for the site's user and

@@ -122,27 +122,31 @@ func TestMetricsListen(t *testing.T) {
 	}
 }
 
-// TestMetricsPort checks that the unit's -metrics, the port it may bind and
-// the target the host's Prometheus scrapes name one port.
+// TestMetricsPort checks that the socket systemd passes and the target the
+// host's Prometheus scrapes name one port, and that the unit takes the
+// socket and has no network of its own.
 func TestMetricsPort(t *testing.T) {
-	unit, err := os.ReadFile("../../deploy/app.service")
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile("../../deploy/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	target, err := os.ReadFile("../../deploy/observability/app.metrics.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`\s-metrics 127\.0\.0\.1:(\d+)\s`).FindSubmatch(unit)
+	unit, socket, target := read("app.service"), read("app-metrics.socket"), read("observability/app.metrics.yml")
+	m := regexp.MustCompile(`\nListenStream=(127\.0\.0\.1:\d+)\n`).FindStringSubmatch(socket)
 	if m == nil {
-		t.Fatal("the unit passes no -metrics 127.0.0.1:<port>")
+		t.Fatal("the socket listens on no 127.0.0.1:<port>")
 	}
-	port := string(m[1])
-	if !strings.Contains(string(unit), "\nSocketBindAllow=tcp:"+port+"\n") {
-		t.Errorf("the unit serves its metrics on port %s, but may not bind it", port)
+	if !strings.Contains(target, "- targets: ['"+m[1]+"']") {
+		t.Errorf("the metrics are on %s, but Prometheus scrapes:\n%s", m[1], target)
 	}
-	if !strings.Contains(string(target), "- targets: ['127.0.0.1:"+port+"']") {
-		t.Errorf("the unit serves its metrics on port %s, but Prometheus scrapes:\n%s", port, target)
+	if !strings.Contains(socket, "\nFileDescriptorName=metrics\n") || !strings.Contains(unit, "\nSockets=app-metrics.socket\n") {
+		t.Error("the unit does not get the socket as metrics")
+	}
+	if !strings.Contains(unit, "\nPrivateNetwork=yes\n") || strings.Contains(unit, "IPAddressAllow=localhost") {
+		t.Error("the unit reaches the host's loopback")
 	}
 }
 

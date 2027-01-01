@@ -3,13 +3,14 @@ package edge
 import (
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/zweiundeins/lith/internal/accept"
 )
 
 // minSize is the smallest body worth compressing: below it the encoding saves
@@ -26,6 +27,12 @@ const minSize = 512
 // Cache-Control: no-transform.
 // Other methods pass untouched: Datastar's POST streams compress themselves,
 // across frames.
+//
+// The compressed body is held back, up to 256 KiB of it, and the encoder,
+// which takes megabytes, returns to its pool before the last of the body
+// goes out: a client that does not read holds a small buffer. The writes
+// to the client have the deadline of BoundWrites, or of the server's
+// WriteTimeout, or none.
 //
 // A Flush sends everything written so far to the client. The writer unwraps
 // for http.ResponseController, so a stream can still set its deadlines.
@@ -114,6 +121,9 @@ func (c *compressWriter) FlushError() error {
 		if err := c.enc.Flush(); err != nil {
 			return err
 		}
+		if err := c.enc.sink.send(); err != nil {
+			return err
+		}
 	}
 	return http.NewResponseController(c.w).Flush()
 }
@@ -187,9 +197,16 @@ func (c *compressWriter) close() {
 		c.decide(false, nil)
 	}
 	if c.enc != nil {
-		c.enc.Close()
+		c.enc.sink.keep = true
+		err := c.enc.Close()
+		body := c.enc.sink.held
+		c.enc.sink.held = nil
 		putEncoder(c.enc)
 		c.enc = nil
+		if err == nil && len(body) > 0 {
+			c.w.Write(body)
+		}
+		putHeld(body)
 	}
 }
 
@@ -214,48 +231,13 @@ func compressible(ctype string) bool {
 // highest, earlier ones winning ties, or "" when it accepts none of them.
 // Without codings it chooses among zstd, br and gzip, as Compress does. A
 // handler with prerendered variants names the ones it has, such as br and
-// gzip from Precompress.
+// gzip from Precompress. It takes eight codings at most, and a header over
+// 1 KB accepts nothing.
 func Negotiate(acceptEncoding string, codings ...string) string {
 	if len(codings) == 0 {
 		codings = []string{"zstd", "br", "gzip"}
 	}
-	best, bestQ := "", 0.0
-	if acceptEncoding == "" {
-		return best
-	}
-	for _, coding := range codings {
-		if q := quality(acceptEncoding, coding); q > bestQ {
-			best, bestQ = coding, q
-		}
-	}
-	return best
-}
-
-// quality is the weight an Accept-Encoding header gives coding: its own, else
-// the wildcard's, else 0.
-func quality(header, coding string) float64 {
-	wild := 0.0
-	for part := range strings.SplitSeq(header, ",") {
-		name, params, _ := strings.Cut(part, ";")
-		name = strings.TrimSpace(name)
-		q := 1.0
-		for param := range strings.SplitSeq(params, ";") {
-			k, v, _ := strings.Cut(param, "=")
-			if strings.EqualFold(strings.TrimSpace(k), "q") {
-				var err error
-				if q, err = strconv.ParseFloat(strings.TrimSpace(v), 64); err != nil || q < 0 || q > 1 {
-					q = 0
-				}
-			}
-		}
-		switch {
-		case strings.EqualFold(name, coding), coding == "gzip" && strings.EqualFold(name, "x-gzip"):
-			return q
-		case name == "*":
-			wild = q
-		}
-	}
-	return wild
+	return accept.Negotiate(acceptEncoding, codings)
 }
 
 // hasToken reports whether a comma-separated header lists token.
@@ -290,9 +272,48 @@ type encoder struct {
 	coding string
 }
 
-type sink struct{ w io.Writer }
+// sink holds the compressed bytes back until maxHeld of them are there.
+type sink struct {
+	w    io.Writer
+	held []byte
+	keep bool // the encoder is closing: hold the rest, whatever its size
+}
 
-func (s *sink) Write(p []byte) (int, error) { return s.w.Write(p) }
+const maxHeld = 256 << 10
+
+func (s *sink) Write(p []byte) (int, error) {
+	s.held = append(s.held, p...)
+	if len(s.held) >= maxHeld && !s.keep {
+		if err := s.send(); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+func (s *sink) send() error {
+	if len(s.held) == 0 {
+		return nil
+	}
+	_, err := s.w.Write(s.held)
+	s.held = s.held[:0]
+	return err
+}
+
+var heldBufs sync.Pool // of *[]byte
+
+func getHeld() []byte {
+	if b, ok := heldBufs.Get().(*[]byte); ok {
+		return (*b)[:0]
+	}
+	return nil
+}
+
+func putHeld(b []byte) {
+	if cap(b) > 0 && cap(b) <= 2*maxHeld {
+		heldBufs.Put(&b)
+	}
+}
 
 func (e *encoder) Write(p []byte) (int, error) { return e.codec.Write(p) }
 func (e *encoder) Flush() error                { return e.codec.Flush() }
@@ -320,12 +341,12 @@ var encoders = map[string]*sync.Pool{
 
 func getEncoder(coding string, w io.Writer) *encoder {
 	e := encoders[coding].Get().(*encoder)
-	e.sink.w = w
+	e.sink = sink{w: w, held: getHeld()}
 	e.codec.Reset(&e.sink)
 	return e
 }
 
 func putEncoder(e *encoder) {
-	e.sink.w = nil
+	e.sink = sink{}
 	encoders[e.coding].Put(e)
 }

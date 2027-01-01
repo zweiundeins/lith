@@ -164,24 +164,32 @@ func SinceUntil(ctx context.Context, q sqlite.Querier, after, upto int64) iter.S
 	}
 }
 
-// page reads up to n events of a stream kind after position.
-func page(ctx context.Context, q sqlite.Querier, kind string, position int64, n int) ([]Raw, error) {
+// pageBytes is how much event data page reads before it stops, so that a
+// backlog of large events does not come into memory 500 at a time.
+var pageBytes = 4 << 20
+
+// page reads up to n events of a stream kind after position, one at least,
+// and no more once they hold pageBytes. more says that others may follow.
+func page(ctx context.Context, q sqlite.Querier, kind string, position int64, n int) (evs []Raw, more bool, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT position, version, type, data, at, actor, correlation, causation, stream, stream_id
 		FROM lith_events WHERE stream = ? AND position > ? ORDER BY position LIMIT ?`, kind, position, n)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
-	var evs []Raw
+	size := 0
 	sc := newRawScanner(rows, "", nil)
 	for rows.Next() {
 		ev, err := sc.scan()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		evs = append(evs, ev)
+		if size += len(ev.Data); size >= pageBytes {
+			return evs, true, nil
+		}
 	}
-	return evs, rows.Err()
+	return evs, len(evs) == n, rows.Err()
 }
 
 // rawScanner scans the events of rows, whose columns are position,

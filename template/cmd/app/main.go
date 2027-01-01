@@ -123,8 +123,8 @@ func serve(ctx context.Context, args []string) error {
 	if err == nil {
 		ln, err = listen(*addr)
 	}
-	if err == nil && maddr != "" {
-		if mln, err = net.Listen("tcp", maddr); err != nil {
+	if err == nil {
+		if mln, err = metricsListener(maddr); err != nil {
 			ln.Close()
 			err = fmt.Errorf("metrics: %w", err)
 		}
@@ -147,6 +147,11 @@ func serve(ctx context.Context, args []string) error {
 	static := edge.SecurityHeaders{CSP: edge.DefaultCSP(), HSTS: *secure}.Handler(site.Static())
 	static = edge.LogRequests(log, edge.Recover(log, static))
 
+	// One count for both. People behind one address share its part, so it is
+	// well over the streams one address may hold.
+	busy := &edge.InFlight{Max: *streams + 500, PerClient: max(0, 4**clientStreams)}
+	h, static = busy.Handler(h), busy.Handler(static)
+
 	ready := &edge.Ready{Log: log}
 	ready.Add("database", func(ctx context.Context) error {
 		var one int
@@ -165,13 +170,16 @@ func serve(ctx context.Context, args []string) error {
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		// Cookies, and the signals a @get sends in its address. Go's default,
+		// 1 MB, lets a few hundred requests take the unit's memory.
+		MaxHeaderBytes: 32 << 10,
 		// ReadTimeout ends a body that does not arrive, on every route, read
 		// or not, and leaves streams alone; an upload extends it with
 		// edge.Upload. No WriteTimeout: a stream gives each of its
-		// writes a deadline.
+		// writes a deadline, and edge.BoundWrites the others.
 	}
 	// The metrics never go on the public listener.
-	msrv := &http.Server{Handler: metrics(w, hub, log), ReadHeaderTimeout: 5 * time.Second}
+	msrv := &http.Server{Handler: metrics(w, hub, log), ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 
 	// The writer runs until Close, so actions still write while the HTTP
 	// server drains. Cancelling the hub's context ends every stream at once.
@@ -190,8 +198,9 @@ func serve(ctx context.Context, args []string) error {
 	jobs.Go(func() { sweep(ctx, w, log) })
 
 	served := make(chan error, 1)
-	go func() { served <- srv.Serve(ln) }()
+	go func() { served <- srv.Serve(edge.BoundWrites(ln, 0)) }()
 	if mln != nil {
+		maddr = mln.Addr().String()
 		go func() {
 			if err := msrv.Serve(mln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Error("metrics", "err", err)

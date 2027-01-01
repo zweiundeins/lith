@@ -1,0 +1,18 @@
+# /etc/systemd/system/lith-site-metrics.socket
+# The metrics' listener for the host's Prometheus
+# (observability/lith-site.metrics.yml). systemd holds it and passes it to
+# lith-site.service, whose own network is empty: so Prometheus reaches the
+# site's metrics, and the site reaches nothing on the host.
+[Unit]
+Description=lith-site's metrics for Prometheus (loopback only)
+Documentation=https://github.com/zweiundeins/lith/tree/main/site/deploy
+
+[Socket]
+ListenStream=127.0.0.1:8197
+FileDescriptorName=metrics
+Service=lith-site.service
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=sockets.target

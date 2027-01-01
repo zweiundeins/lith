@@ -77,6 +77,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zweiundeins/lith/internal/clientkey"
 	"github.com/zweiundeins/lith/internal/share"
 	"github.com/zweiundeins/lith/sse"
 )
@@ -124,7 +125,10 @@ type Options struct {
 	// 16 leaves room for a person with many tabs, or a few people behind
 	// one address, while it takes MaxStreams/16 addresses to fill the hub.
 	// An app whose users share one address (an office, a VPN) keys a
-	// signed-in user by its account instead, or raises the cap.
+	// signed-in user by its account instead, or raises the cap. An IPv6
+	// client, whose key is its /64 (edge.ClientKey), also counts under its
+	// /56 and its /48, which may hold four and eight times as many: one
+	// subscriber often has a whole one.
 	MaxStreamsPerClient int
 	// PendingWatch is how long Watch keeps a view for a stream ID that is
 	// not open yet, for the stream that opens with it (default 10s,
@@ -375,7 +379,7 @@ type Hub struct {
 	cleared uint64 // the last commit when a tick took the dirty views
 	byID    map[string]*stream
 	streams int
-	clients map[string]int           // open streams by Spec.Client
+	clients clientkey.Counts         // open streams by Spec.Client
 	pending map[string][]pendingView // by stream ID, in the order of Watch
 	sweepAt time.Time                // when pending is next swept
 	asked   map[string]time.Time     // stream IDs asked to open again for a better tier, and when
@@ -596,7 +600,7 @@ func New(o Options) *Hub {
 		topics:        map[string]*node{},
 		every:         map[*view]struct{}{},
 		byID:          map[string]*stream{},
-		clients:       map[string]int{},
+		clients:       clientkey.Counts{},
 		pending:       map[string][]pendingView{},
 		asked:         map[string]time.Time{},
 		holding:       map[*stream]struct{}{},

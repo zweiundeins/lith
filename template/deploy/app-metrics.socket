@@ -1,0 +1,18 @@
+# /etc/systemd/system/app-metrics.socket
+# The metrics' listener for the host's Prometheus
+# (observability/app.metrics.yml). systemd holds it and passes it to
+# app.service, whose own network is empty: so Prometheus reaches the
+# metrics, and the app reaches nothing on the host. Each app on a host
+# needs a metrics port of its own: change it here and in app.metrics.yml.
+[Unit]
+Description=app's metrics for Prometheus (loopback only)
+
+[Socket]
+ListenStream=127.0.0.1:8180
+FileDescriptorName=metrics
+Service=app.service
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=sockets.target

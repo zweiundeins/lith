@@ -135,13 +135,12 @@ func (s SecurityHeaders) Handler(next http.Handler) http.Handler {
 				}
 			}
 		}
+		nonce := ""
 		if parts != nil {
-			nonce := ""
 			if len(parts) > 1 {
 				b := make([]byte, 16)
 				rand.Read(b)
 				nonce = base64.RawURLEncoding.EncodeToString(b)
-				r = r.WithContext(context.WithValue(r.Context(), nonceKey{}, nonce))
 			}
 			h.Set("Content-Security-Policy", strings.Join(parts, nonce))
 		}
@@ -151,6 +150,10 @@ func (s SecurityHeaders) Handler(next http.Handler) http.Handler {
 			} else {
 				h.Set(kv[0], kv[1])
 			}
+		}
+		if nonce != "" {
+			serveWith(next, w, r, nonceKey{}, nonce)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

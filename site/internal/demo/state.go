@@ -52,10 +52,17 @@ func LoadTab(ctx context.Context, q sqlite.Querier, slug string, v Viewer, state
 	return json.Unmarshal([]byte(data), state)
 }
 
+// KeepRows is how many tab states, and how many op ids, a sweep keeps:
+// a visitor needs no account to make one.
+const KeepRows = 50_000
+
 // SweepTabs is the site's sweep of tab state: it deletes the rows of tabs
-// not written since TabTTL before now.
-func SweepTabs(tx *writer.Tx, now time.Time) error {
-	_, err := tx.Exec(`DELETE FROM site_tabs WHERE seen < ?`, now.Add(-TabTTL).Unix())
+// not written since TabTTL before now, and the oldest beyond the newest n.
+func SweepTabs(tx *writer.Tx, now time.Time, n int) error {
+	if _, err := tx.Exec(`DELETE FROM site_tabs WHERE seen < ?`, now.Add(-TabTTL).Unix()); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM site_tabs WHERE seen <= (SELECT seen FROM site_tabs ORDER BY seen DESC LIMIT 1 OFFSET ?)`, n)
 	return err
 }
 

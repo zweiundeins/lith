@@ -2,8 +2,11 @@ package edge
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/zweiundeins/lith/internal/clientkey"
 )
 
 // Limiter limits what each key may take, as a token bucket (NewLimiter), a
@@ -15,6 +18,10 @@ import (
 // Keys a client chooses, such as session ids, cost it nothing to change: check
 // a per-IP limiter (ClientKey) first, so only requests it lets through make
 // buckets in the other.
+//
+// A key that is an IPv6 /64, as ClientKey makes them, also counts under its
+// /56 and its /48, which hold four and eight times the limit: one
+// subscriber often has that many /64s to change through.
 type Limiter struct {
 	mu      sync.Mutex
 	rate    float64       // tokens a second, for a bucket
@@ -28,6 +35,7 @@ type Limiter struct {
 }
 
 type bucket struct {
+	share  float64 // how many times the limiter's limit it holds
 	tokens float64
 	at     time.Time // the last refill, when the window opened, or what a sliding window's uses count from
 	uses   []use     // a sliding window's, oldest first
@@ -119,23 +127,40 @@ func (l *Limiter) Allow(key string, n int, now time.Time) bool {
 	if d := now.Sub(l.swept); d >= l.every || d < 0 {
 		l.sweep(now)
 	}
-	b := l.buckets[key]
-	if b == nil {
-		b = &bucket{tokens: l.burst, at: now}
-		l.buckets[key] = b
+	// The widest first: a client over the limit of its /48 makes no bucket
+	// for each new /64.
+	var held [clientkey.Widths]*bucket
+	keys := clientkey.Keys(key)
+	for i := len(keys) - 1; i >= 0; i-- {
+		if keys[i] == "" && i > 0 {
+			continue
+		}
+		b := l.buckets[keys[i]]
+		if b == nil {
+			share := float64(clientkey.Share[i])
+			b = &bucket{share: share, tokens: l.burst * share, at: now}
+			// A copy: key may be a few bytes of a header of many KB.
+			l.buckets[strings.Clone(keys[i])] = b
+		}
+		l.fill(b, now)
+		if b.tokens < float64(n) {
+			return false
+		}
+		held[i] = b
 	}
-	l.fill(b, now)
-	if b.tokens < float64(n) {
-		return false
-	}
-	b.tokens -= float64(n)
-	if l.slide {
-		b.take(now.Sub(b.at), n, l.grain)
+	for _, b := range held {
+		if b == nil {
+			continue
+		}
+		b.tokens -= float64(n)
+		if l.slide {
+			b.take(now.Sub(b.at), n, l.grain)
+		}
 	}
 	return true
 }
 
-// Len is the number of buckets held.
+// Len is the number of buckets held, three for an IPv6 client.
 func (l *Limiter) Len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -153,10 +178,10 @@ func (l *Limiter) fill(b *bucket, now time.Time) {
 		b.uses = slices.Delete(b.uses, 0, i)
 	case l.per > 0:
 		if d >= l.per {
-			b.tokens, b.at = l.burst, now
+			b.tokens, b.at = l.burst*b.share, now
 		}
 	case d > 0:
-		b.tokens = min(l.burst, b.tokens+d.Seconds()*l.rate)
+		b.tokens = min(l.burst*b.share, b.tokens+d.Seconds()*l.rate*b.share)
 		b.at = now
 	}
 }
@@ -177,7 +202,7 @@ func (b *bucket) take(d time.Duration, n int, grain time.Duration) {
 
 func (l *Limiter) sweep(now time.Time) {
 	for key, b := range l.buckets {
-		if l.fill(b, now); b.tokens >= l.burst {
+		if l.fill(b, now); b.tokens >= l.burst*b.share {
 			delete(l.buckets, key)
 		}
 	}

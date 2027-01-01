@@ -97,7 +97,11 @@ h = edge.Recover(log, h)
 h = edge.LogRequests(log, h)
 // top serves h, the probes and the static files. ReadTimeout ends a body
 // that does not arrive on every route, read or not, and spares streams.
-srv := &http.Server{Handler: top, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
+// MaxHeaderBytes: Go's default is 1 MB a request. BoundWrites ends an answer
+// that its client does not read, InFlight caps the requests open at once.
+top = (&edge.InFlight{Max: 1000, PerClient: 64}).Handler(top)
+srv := &http.Server{Handler: top, MaxHeaderBytes: 32 << 10, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
+err = srv.Serve(edge.BoundWrites(ln, 0))
 ```
 
 Static files go out under hashed, immutable URLs, precompressed, and
@@ -738,7 +742,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := edge.SessionID(r.Context())
-	s.hub.Serve(w, r, live.Spec{ID: streamID(sid, readTabID(r)), Views: []live.View{v}})
+	s.hub.Serve(w, r, live.Spec{ID: streamID(sid, readTabID(r)), Client: edge.ClientKey(r), Views: []live.View{v}})
 }
 ```
 
@@ -746,6 +750,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
   same and a view says so. A 401 or 404 shows the page nothing, and
   `retry: 'error'` asks again every 10 s for ever; a bare 204 ends the
   retries but leaves the region empty.
+- `Client` counts the stream under its address, or one address can take
+  every place under `MaxStreams`.
 - The stream's ID names the session too (`streamID(sid, tab)`), as every
   stream's does: a bare tab id lets whoever learns it send that tab
   notices and views.
@@ -826,7 +832,7 @@ var page struct {
 	Assets string `json:"_assets"`
 	Dirty  bool   `json:"_dirty"`
 }
-if sse.ReadSignals(w, r, &page) != nil { // a GET's come in its datastar query parameter
+if sse.ReadSignalsLimit(w, r, &page, 8<<10) != nil { // a GET's come in its datastar query parameter
 	w.WriteHeader(http.StatusBadRequest)
 	return
 }
@@ -1691,11 +1697,14 @@ go runner.Run(runCtx) // cancel runCtx before w.Close()
   `lith/prom` and `lith/dbmetrics/prom` under the app's namespace, with the
   Go and process collectors. The template serves them (`cmd/app/metrics.go`,
   `-metrics`: `auto` is 127.0.0.1 at `-addr`'s port + 100, `off` is none),
-  and its unit passes `-metrics 127.0.0.1:8180` beside the socket, allows
-  loopback (`IPAddressAllow=localhost`, so the app can reach the host's
-  other loopback services too) and binds that port alone. Each app on a host
-  needs a port of its own: the unit's `-metrics` and `SocketBindAllow` and
-  `observability/<app>.metrics.yml` change together.
+  and on a host systemd holds the listener (`<app>-metrics.socket`) and
+  passes it in (`edge.Inherited("metrics")`), so that the service runs with
+  `PrivateNetwork=yes` and never reaches the host's loopback: with
+  `IPAddressAllow=localhost` a stolen deploy key reaches Caddy's admin API
+  and every site behind it. An app that calls out uses
+  `IPAddressDeny=localhost link-local` instead. Each app on a host needs a
+  port of its own: the socket unit and `observability/<app>.metrics.yml`
+  change together.
 - The host's configs load folders, and each app installs its own files
   (`deploy/setup-host.sh`, never an edit of the host's files):
   `/etc/caddy/sites/<app>.caddy`; `/etc/prometheus/apps/<app>.yml`, the

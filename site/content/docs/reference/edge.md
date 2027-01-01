@@ -22,6 +22,8 @@ SecurityHeaders, CSP starbase's per-request nonce and sources, hyperlith's polic
 Compress, Negotiate  starbase's GET and HEAD rule, kanban's Accept-Encoding parsing, and an Unwrap instead of a list of paths that bypass it
 Static, Precompress  starbase's precompress package, content ETags with no-cache, kanban's hashed immutable URLs, and its and the template's assets version
 Minify               lith's site, which minified its scripts and its CSS bundle with tdewolff/minify before naming them
+BoundWrites, InFlight  lith's security scan of January 2027: an answer nobody reads, and requests whose bodies never arrive
+Inherited            starbase's metrics socket: a listener that systemd holds, for a service without a network
 Limiter              starbase's token bucket, swept as it goes, a clock step that resets and refills nothing, and a sliding window for five messages an hour
 Health, Ready        liveness and readiness probes, with checks registered by the app
 Recover, LogRequests starbase's and kanban's recoverer and request log, on slog
@@ -43,8 +45,11 @@ h = edge.LogRequests(log, h) // around Recover: it logs the 500
 
 The server's handler is the mux that serves h, the probes and the static files. Its ReadTimeout bounds every request's body, on every route, read or not, and leaves streams alone: over HTTP/1.1 Go's server clears the read deadline once the body is in, or before the handler runs for a request without one, and over HTTP/2 the timeout is a timer per stream that does nothing once the body has ended. An upload's handler extends it with Upload.
 
+MaxHeaderBytes is 1 MB by default, which a few hundred requests turn into the whole memory of a small server.
+
 ```go
-srv := &http.Server{Handler: top, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
+srv := &http.Server{Handler: top, MaxHeaderBytes: 32 << 10, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
+err := srv.Serve(edge.BoundWrites(ln, 0))
 ```
 
 ## Constants
@@ -95,6 +100,20 @@ func BehindProxies(proxies []netip.Prefix, next http.Handler) http.Handler
 
 BehindProxies believes X-Forwarded-For and X-Real-IP from peers in proxies too, as ClientIP does from loopback and Unix sockets, for a proxy on another host or a container bridge. It goes around the server's handler, before anything that reads ClientIP or ClientKey. For a request from such a peer, or from loopback or a Unix socket, it walks X-Forwarded-For from its end, past every address inside proxies, and the client is the first address outside them: each proxy of a chain appends the address it got the request from. An address that does not parse ends the walk, and so does the header's start: the client is then the last address the walk reached, the peer if none. X-Real-IP counts only without X-Forwarded-For. A request from any other peer passes untouched, and ClientIP ignores its headers. Every address in proxies can name any client, to dodge a limit or to spend someone else's: list your own proxies only. With no proxies, BehindProxies returns next.
 
+### func BoundWrites {#BoundWrites}
+
+```go
+func BoundWrites(ln net.Listener, timeout time.Duration) net.Listener
+```
+
+BoundWrites wraps the listener of an http.Server without a WriteTimeout, so that no answer waits for ever for a client that stopped reading: each 64 KiB written has timeout (30 s if 0) to go out, then the write fails and the server closes the connection. It covers what no handler can bound itself, such as the end of a response, and leaves large downloads the time they need, where a WriteTimeout would cut them, and streams too.
+
+```go
+err := srv.Serve(edge.BoundWrites(ln, 0))
+```
+
+A write deadline set through http.ResponseController, as every write of a lith stream has, goes before it until it is cleared. Wrap the plain listener, under TLS. Files go out without sendfile.
+
 ### func BrotliLen {#BrotliLen}
 
 ```go
@@ -117,7 +136,7 @@ ClientIP returns the address of the client that sent r. A peer on loopback or a 
 func ClientKey(r *http.Request) string
 ```
 
-ClientKey is ClientIP as a rate-limit key. An IPv6 client counts by its /64, since one subscriber holds a whole /64 and could rotate through it; an unknown address is "local".
+ClientKey is ClientIP as a rate-limit key. An IPv6 client counts by its /64, since one subscriber holds a whole /64 and could rotate through it; an unknown address is "local". Limiter, InFlight and live's MaxStreamsPerClient count such a key under its /56 and /48 as well, for a subscriber who holds more.
 
 ### func Compress {#Compress}
 
@@ -126,6 +145,8 @@ func Compress(next http.Handler) http.Handler
 ```
 
 Compress compresses the responses to GET, HEAD and QUERY with zstd, brotli or gzip, whichever the request accepts best (in that order when it accepts them equally: zstd takes about an eighth of brotli's time for a page, for about a sixth more bytes; Safari before 26.3 sends no zstd and gets brotli). It leaves alone a response that sets its own Content-Encoding (precompressed files, streams that compress themselves), event streams, partial content, types that don't compress, bodies under 512 bytes, and responses with Cache-Control: no-transform. Other methods pass untouched: Datastar's POST streams compress themselves, across frames.
+
+The compressed body is held back, up to 256 KiB of it, and the encoder, which takes megabytes, returns to its pool before the last of the body goes out: a client that does not read holds a small buffer. The writes to the client have the deadline of BoundWrites, or of the server's WriteTimeout, or none.
 
 A Flush sends everything written so far to the client. The writer unwraps for http.ResponseController, so a stream can still set its deadlines.
 
@@ -136,6 +157,14 @@ func Health(version string) http.Handler
 ```
 
 Health answers 200 "ok \<version>" while the process serves. It checks nothing, so a busy database never fails it. Mount it at /healthz.
+
+### func Inherited {#Inherited}
+
+```go
+func Inherited(name string) (net.Listener, error)
+```
+
+Inherited returns the listener that systemd opened for this process in a .socket unit with FileDescriptorName=name, or nil if it passed none. A service whose metrics come in through one can run with PrivateNetwork=yes: Prometheus reaches it, and it reaches nothing on the host's loopback. The other listeners systemd passed stay for later calls.
 
 ### func LogRequests {#LogRequests}
 
@@ -159,7 +188,7 @@ Navigation reports whether r loads a page into a browser's window: a GET or HEAD
 func Negotiate(acceptEncoding string, codings ...string) string
 ```
 
-Negotiate returns the one of codings that an Accept-Encoding header rates highest, earlier ones winning ties, or "" when it accepts none of them. Without codings it chooses among zstd, br and gzip, as Compress does. A handler with prerendered variants names the ones it has, such as br and gzip from Precompress.
+Negotiate returns the one of codings that an Accept-Encoding header rates highest, earlier ones winning ties, or "" when it accepts none of them. Without codings it chooses among zstd, br and gzip, as Compress does. A handler with prerendered variants names the ones it has, such as br and gzip from Precompress. It takes eight codings at most, and a header over 1 KB accepts nothing.
 
 ### func NoProxies {#NoProxies}
 
@@ -343,6 +372,35 @@ func (c CSRF) Handler(next http.Handler) http.Handler
 
 Handler returns next behind the check. Like ServeMux, it panics on a pattern that is not valid, and on an origin that is not one.
 
+### type InFlight {#InFlight}
+
+```go
+type InFlight struct {
+	// Max is how many requests all clients may have open; more get 503.
+	// 0 is no cap.
+	Max int
+	// PerClient is how many requests one client, by ClientKey, may have
+	// open; more get 429. Set it well over the cap on a client's streams:
+	// people behind one address share it. An IPv6 /56 may have four times
+	// as many, a /48 eight times. 0 is no cap.
+	PerClient int
+
+}
+```
+
+InFlight caps the requests being answered at once, open streams among them: each holds a connection, a goroutine and its memory, also while its body does not arrive or its client does not read. One value serves every handler that should share the caps. It refuses without reading the body.
+
+```go
+busy := &edge.InFlight{Max: 1000, PerClient: 64}
+h = busy.Handler(h) // outermost, but for the probes
+```
+
+#### func (*InFlight) Handler {#InFlight.Handler}
+
+```go
+func (f *InFlight) Handler(next http.Handler) http.Handler
+```
+
 ### type Limiter {#Limiter}
 
 ```go
@@ -354,6 +412,8 @@ type Limiter struct {
 Limiter limits what each key may take, as a token bucket (NewLimiter), a fixed window (NewWindow) or a sliding one (NewSliding). A bucket that has filled up again, or a window that has closed, is the same as a new one, so Allow sweeps those out as it goes: memory holds the keys that were limited within about the last burst/rate seconds, or the last window.
 
 Keys a client chooses, such as session ids, cost it nothing to change: check a per-IP limiter (ClientKey) first, so only requests it lets through make buckets in the other.
+
+A key that is an IPv6 /64, as ClientKey makes them, also counts under its /56 and its /48, which hold four and eight times the limit: one subscriber often has that many /64s to change through.
 
 #### func NewLimiter {#NewLimiter}
 
@@ -393,7 +453,7 @@ Allow takes n tokens from key's bucket or window at now, and reports whether it 
 func (l *Limiter) Len() int
 ```
 
-Len is the number of buckets held.
+Len is the number of buckets held, three for an IPv6 client.
 
 ### type Ready {#Ready}
 

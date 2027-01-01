@@ -226,10 +226,16 @@ const slowEvery = 250 * time.Millisecond
 // error. When the hub stops, the stream sends the events of
 // Options.Stopping, then sse.Reconnect with Spec.Reconnect. A stream that a
 // newer one with its ID replaces ends its response cleanly and without
-// Reconnect, so that the page does not open it again.
+// Reconnect, so that the page does not open it again. A HEAD request takes
+// no place and gets the headers alone.
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec Spec) error {
 	for _, v := range spec.Views {
 		check(v)
+	}
+	if r.Method == http.MethodHead {
+		// Before it takes a place: see sse.Open.
+		sse.Open(w, r, h.sse)
+		return nil
 	}
 	seq := h.seq.Add(1)
 	h.mu.Lock()
@@ -238,19 +244,19 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec Spec) error {
 		h.mu.Unlock()
 		bare(w, http.StatusServiceUnavailable)
 		return ErrStopped
-	case spec.Client != "" && h.maxPerClient > 0 && h.clients[spec.Client] >= h.maxPerClient:
+	case spec.Client != "" && !h.clients.Take(spec.Client, h.maxPerClient):
 		h.mu.Unlock()
 		bare(w, http.StatusTooManyRequests)
 		return ErrClientFull
 	case h.streams >= h.maxStreams:
+		if spec.Client != "" {
+			h.clients.Release(spec.Client)
+		}
 		h.mu.Unlock()
 		bare(w, http.StatusServiceUnavailable)
 		return ErrFull
 	}
 	h.streams++
-	if spec.Client != "" {
-		h.clients[spec.Client]++
-	}
 	h.mu.Unlock()
 
 	ctx, cancelCause := context.WithCancelCause(r.Context())
@@ -439,9 +445,7 @@ func (h *Hub) detach(s *stream, refused bool, spec []View) {
 	}
 	h.streams--
 	if s.client != "" {
-		if h.clients[s.client]--; h.clients[s.client] <= 0 {
-			delete(h.clients, s.client)
-		}
+		h.clients.Release(s.client)
 	}
 	h.mu.Unlock()
 	if marked {

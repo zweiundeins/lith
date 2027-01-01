@@ -261,6 +261,30 @@ A proxy on another host or a container bridge is believed only through `edge.Beh
 
 An app that no proxy stands in front of, on its own public port or with a "proxied" flag turned off, wraps its handler in `edge.NoProxies`. Otherwise `ClientIP` still believes loopback, and any local process names any client. It replaces a hand-written filter that deletes the headers.
 
+### A server without limits on headers and slow clients
+
+Go's server takes 1 MB of headers per request and waits for ever for a client that does not read its answer, so a few hundred requests take the memory of a small server. The public server sets `MaxHeaderBytes` (32 KiB) and serves `edge.BoundWrites(ln, 0)`, with `edge.InFlight` around its handler, as the template's does ([The request edge](/docs/guides/edge#the-chain)).
+
+```sh
+rg -n 'http\.Server\{' -A12 --type go
+```
+
+### A page that repeats the request's path
+
+A path can be as long as the headers may be. A page that prints it, or puts it into its canonical link, grows with it. The 404 page names no path.
+
+```sh
+rg -n 'URL\.Path|RequestURI' -g '*.go' -g '*.templ'
+```
+
+### A unit that reaches the host's loopback
+
+With `IPAddressAllow=localhost` a stolen deploy key, or a hole in the app, reaches every service on the host's loopback. Caddy's admin API is one of them, and it can take over every site on the host. The template's unit has no network of its own, and its metrics come in through a `.socket` unit ([Deploying](/docs/guides/deploying#the-systemd-unit)).
+
+```sh
+rg -n 'IPAddressAllow=.*localhost|PrivateNetwork' deploy/
+```
+
 ### A limit keyed by the session alone
 
 `edge.Sessions` accepts any well-formed session id and mints one for a request without a cookie, so a client that sends no cookie is a new session with every request. A limit by session alone is one it steps around; each needs a limit by the client's address (`edge.ClientKey(r)`) before it on the same route, as the template's `/pace` and `/ack` have.

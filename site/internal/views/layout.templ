@@ -12,7 +12,9 @@ templ Document(s Shell, body templ.Component) {
 			<meta name="description" content={ s.Description }/>
 			<meta name="color-scheme" content={ colorScheme(s.Theme) }/>
 			<meta name="theme-color" content="#100E0C"/>
-			<link rel="canonical" href={ s.Base + s.Path }/>
+			if s.Path != "" {
+				<link rel="canonical" href={ s.Base + s.Path }/>
+			}
 			<link rel="icon" type="image/svg+xml" href={ s.Assets.Icon }/>
 			<link rel="icon" type="image/png" sizes="32x32" href="/favicon.ico"/>
 			<link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
@@ -20,7 +22,9 @@ templ Document(s Shell, body templ.Component) {
 			<meta property="og:site_name" content="lith"/>
 			<meta property="og:title" content={ s.DocumentTitle() }/>
 			<meta property="og:description" content={ s.Description }/>
-			<meta property="og:url" content={ s.Base + s.Path }/>
+			if s.Path != "" {
+				<meta property="og:url" content={ s.Base + s.Path }/>
+			}
 			<meta property="og:image" content={ s.Base + "/og.png" }/>
 			<meta property="og:image:width" content="1200"/>
 			<meta property="og:image:height" content="630"/>

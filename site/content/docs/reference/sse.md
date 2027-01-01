@@ -30,7 +30,7 @@ The content codings a stream can use, in the server's order of preference.
 const MaxSignals = 1 << 20
 ```
 
-MaxSignals is the most bytes of signals ReadSignals takes from a request's body.
+MaxSignals is the most bytes of signals ReadSignals takes from a request.
 
 ```go
 const SignalsTimeout = 10 * time.Second
@@ -51,6 +51,12 @@ var ErrClosed = errors.New("sse: stream closed")
 ```
 
 ErrClosed is returned by writes to a closed stream.
+
+```go
+var ErrHead = errors.New("sse: a HEAD request opens no stream")
+```
+
+ErrHead is returned by Open for a HEAD request, which it has answered with a stream's headers: the handler returns. No stream is open.
 
 ```go
 var ErrNoRoom = errors.New("sse: no room in the streams' budget")
@@ -90,7 +96,7 @@ MemoryLimit is the process's memory limit in bytes, the one a Budget takes half 
 func Negotiate(acceptEncoding string) string
 ```
 
-Negotiate picks the coding for an Accept-Encoding header: the acceptable one with the highest q-value, zstd before brotli before gzip when they tie, or "" for none.
+Negotiate picks the coding for an Accept-Encoding header: the acceptable one with the highest q-value, zstd before brotli before gzip when they tie, or "" for none. A header over 1 KB accepts nothing.
 
 ### func PatchElements {#PatchElements}
 
@@ -114,7 +120,7 @@ PatchSignals formats a datastar-patch-signals event with a JSON merge patch. Wit
 func ReadSignals(w http.ResponseWriter, r *http.Request, v any) error
 ```
 
-ReadSignals decodes the Datastar signals of r into v. Datastar sends them as the datastar query parameter for GET and DELETE (and ReadSignals reads HEAD like GET), and as a JSON body for every other method, @query's QUERY included. A missing parameter or an empty body is no signals: v stays as it is and the error is nil. A body over MaxSignals bytes fails with an \*http.MaxBytesError, bad JSON with the decoder's error, and a body that has not arrived within SignalsTimeout with an error that matches os.ErrDeadlineExceeded: ReadSignals sets a read deadline on the connection (http.ResponseController) before it reads the body, and clears it once it has the whole body.
+ReadSignals decodes the Datastar signals of r into v. Datastar sends them as the datastar query parameter for GET and DELETE (and ReadSignals reads HEAD like GET), and as a JSON body for every other method, @query's QUERY included. A missing parameter or an empty body is no signals: v stays as it is and the error is nil. Signals over MaxSignals bytes fail with an \*http.MaxBytesError, bad JSON with the decoder's error, and a body that has not arrived within SignalsTimeout with an error that matches os.ErrDeadlineExceeded: ReadSignals sets a read deadline on the connection (http.ResponseController) before it reads the body, and clears it once it has the whole body.
 
 ReadSignals reads the body to its end: over HTTP/1.1, net/http notices that a client has left only once the body has been read, or discarded when the response's headers go out. So call it before Open, and before a handler waits on its context with nothing written.
 
@@ -126,7 +132,7 @@ Unlike datastar-go's ReadSignals(r, v), it takes w for http.MaxBytesReader, caps
 func ReadSignalsLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error
 ```
 
-ReadSignalsLimit is ReadSignals with a limit of its own on the body.
+ReadSignalsLimit is ReadSignals with a limit of its own on the signals, in the body or in the query parameter. A stream's handler sets a small one: it keeps what it read for as long as the stream is open.
 
 ### func Reconnect {#Reconnect}
 
@@ -454,7 +460,7 @@ Stream is one open event stream. Its methods are not safe for concurrent use, ex
 func Open(w http.ResponseWriter, r *http.Request, o Options) (*Stream, error)
 ```
 
-Open starts an event stream on w: it picks the encoding from the request's Accept-Encoding, sends the headers and flushes them. The stream ends when the request's context ends. The handler must Close the stream before it returns.
+Open starts an event stream on w: it picks the encoding from the request's Accept-Encoding, sends the headers and flushes them. The stream ends when the request's context ends. The handler must Close the stream before it returns. A HEAD request opens no stream: Open answers it with the headers alone and returns ErrHead. Its answer has no body, so a proxy sends the next request on the same connection, where it would wait for as long as the stream lived.
 
 #### func (*Stream) Budget {#Stream.Budget}
 

@@ -1,7 +1,6 @@
 package edge
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -53,7 +52,8 @@ func BehindProxies(proxies []netip.Prefix, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ip, ok := clientIP(r, proxies); ok {
-			r = r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip))
+			serveWith(next, w, r, clientIPKey{}, ip)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -69,8 +69,7 @@ func BehindProxies(proxies []netip.Prefix, next http.Handler) http.Handler {
 // leaves the headers in the request.
 func NoProxies(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), clientIPKey{}, parseAddr(r.RemoteAddr)))
-		next.ServeHTTP(w, r)
+		serveWith(next, w, r, clientIPKey{}, parseAddr(r.RemoteAddr))
 	})
 }
 
@@ -160,7 +159,9 @@ func inside(a netip.Addr, proxies []netip.Prefix) bool {
 
 // ClientKey is ClientIP as a rate-limit key. An IPv6 client counts by its /64,
 // since one subscriber holds a whole /64 and could rotate through it; an
-// unknown address is "local".
+// unknown address is "local". Limiter, InFlight and live's
+// MaxStreamsPerClient count such a key under its /56 and /48 as well, for a
+// subscriber who holds more.
 func ClientKey(r *http.Request) string {
 	ip := ClientIP(r)
 	switch {

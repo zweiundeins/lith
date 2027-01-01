@@ -14,12 +14,11 @@ A lith app ships as one static binary and keeps its state in one SQLite file. Th
 
 ## The systemd unit
 
-The unit runs the binary as an unprivileged user, keeps the database in `/var/lib/app` (`StateDirectory`), listens on a Unix socket that Caddy reaches, and serves its metrics on 127.0.0.1:8180 for the host's Prometheus:
+The unit runs the binary as an unprivileged user, keeps the database in `/var/lib/app` (`StateDirectory`), listens on a Unix socket that Caddy reaches, and takes the listener of its metrics, 127.0.0.1:8180 for the host's Prometheus, from `app-metrics.socket`:
 
 ```ini source=template/deploy/app.service
 ExecStart=/opt/app/app serve \
 	-addr unix:/run/app/app.sock \
-	-metrics 127.0.0.1:8180 \
 	-db /var/lib/app/app.db \
 	-secure \
 	-streams 200
@@ -34,7 +33,7 @@ LimitNOFILE=65536
 
 The app believes the `X-Forwarded-For` of whoever connects to the socket ([The request edge](/docs/guides/edge#client-addresses)), so only Caddy may: the unit makes `/run/app` mode 0750 (`RuntimeDirectoryMode`), the app makes the socket 0660, both of the group `app`, and the host puts Caddy's user in that group (`usermod -aG app caddy`, which `setup-host.sh` does), then restarts Caddy once, since a reload keeps the groups it started with. The app logs at start whose headers it believes (`proxy_headers_from`). On a loopback port every local user of the host could connect and name any client address.
 
-The rest of the unit closes the process in: it reaches no host but its own, may bind its metrics port and no other, and runs with a read-only system, private `/tmp` and devices, no capabilities, and the `@system-service` system calls. Loopback is open both ways, since Prometheus connects from 127.0.0.1, so the app could also reach the other services that listen there; an app that calls out to another host adds the addresses it needs to `IPAddressAllow` ([Metrics and monitoring](/docs/guides/monitoring#metrics-from-the-template)). Each flag of the binary can also come from the environment, `-db` as `APP_DB`, through an optional `/etc/app/app.env`.
+The rest of the unit closes the process in: it has no network of its own (`PrivateNetwork`), may bind no port, and runs with a read-only system, private `/tmp` and devices, no capabilities, and the `@system-service` system calls. An app with a way to the host's loopback could reach what listens there, such as Caddy's admin API, which can take over every site on the host: so systemd holds the metrics' listener and passes it in. An app that calls out to another host opens its network and leaves loopback closed, as the unit's comment says ([Metrics and monitoring](/docs/guides/monitoring#metrics-from-the-template)). Each flag of the binary can also come from the environment, `-db` as `APP_DB`, through an optional `/etc/app/app.env`.
 
 ## Memory
 
@@ -146,8 +145,8 @@ The server's base context must not be the signal's context: request contexts wou
 
 ## The host's folders
 
-On a host that runs several apps, each app puts its files into folders that the host's services load, and never edits the host's own configuration: the Caddy block into `/etc/caddy/sites/`, its probes and its metrics target into Prometheus's folders, its log shipping into Alloy's. `setup-host.sh` installs the monitoring files, and [Metrics and monitoring](/docs/guides/monitoring#drop-in-files-for-a-shared-host) lists the folders and the labels. Each app needs a metrics port of its own: the template's is 8180, in the unit's `-metrics` and `SocketBindAllow` and in `observability/app.metrics.yml`.
+On a host that runs several apps, each app puts its files into folders that the host's services load, and never edits the host's own configuration: the Caddy block into `/etc/caddy/sites/`, its probes and its metrics target into Prometheus's folders, its log shipping into Alloy's. `setup-host.sh` installs the monitoring files, and [Metrics and monitoring](/docs/guides/monitoring#drop-in-files-for-a-shared-host) lists the folders and the labels. Each app needs a metrics port of its own: the template's is 8180, in `app-metrics.socket` and in `observability/app.metrics.yml`.
 
 ## This site's deploy
 
-`site/deploy` is a second, complete example: the unit listens on a socket of its group, as the template's does, its metrics on 127.0.0.1:8197 for Prometheus only, and the unit may connect nowhere and bind that port alone; its README says how a host moves it from the loopback port it used before. Its README installs it, and `site/deploy/observability` holds its probes and log shipping, beside the dashboard and the alerts in lith's `deploy/observability` ([Metrics and monitoring](/docs/guides/monitoring)).
+`site/deploy` is a second, complete example: the unit listens on a socket of its group, as the template's does, systemd passes it the listener of its metrics, and it has no network of its own; its README says how a host moves it from the loopback ports it used before. Its README installs it, and `site/deploy/observability` holds its probes and log shipping, beside the dashboard and the alerts in lith's `deploy/observability` ([Metrics and monitoring](/docs/guides/monitoring)).

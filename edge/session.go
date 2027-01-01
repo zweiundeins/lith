@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -53,7 +54,7 @@ func (s Sessions) Get(r *http.Request) (string, bool) {
 	if err != nil || !s.valid(c.Value) {
 		return "", false
 	}
-	return c.Value, true
+	return strings.Clone(c.Value), true // not the whole Cookie header, for as long as the id is kept
 }
 
 // Ensure returns the request's session id: the one Handler put in its
@@ -104,7 +105,7 @@ func (s Sessions) set(w http.ResponseWriter, id string, maxAge int) {
 func (s Sessions) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := sessionValue{s.cookieName(), s.Ensure(w, r)}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, v)))
+		serveWith(next, w, r, sessionKey{}, v)
 	})
 }
 

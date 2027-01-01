@@ -1,6 +1,6 @@
 # app's metrics listener for the host's Prometheus, installed as
 # /etc/prometheus/apps/app.yml, which the host's `apps` job reads. The port is
-# app.service's -metrics and SocketBindAllow: change the three together.
+# app-metrics.socket's ListenStream: change the two together.
 #
 # What it serves (cmd/app/metrics.go):
 #   app_writer_*                        batches, commands, failures, queue, commit p99 (lith/prom)

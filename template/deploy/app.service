@@ -17,13 +17,11 @@ RuntimeDirectoryMode=0750
 WorkingDirectory=/var/lib/app
 # Optional: APP_* settings the command line leaves out, and secrets.
 EnvironmentFile=-/etc/app/app.env
-# The app on the socket for Caddy, its metrics on 127.0.0.1:8180 for
-# Prometheus only (observability/app.metrics.yml). Each app on a host needs
-# a metrics port of its own: change it here, in SocketBindAllow and in
-# app.metrics.yml.
+# The app on the socket for Caddy. Prometheus scrapes 127.0.0.1:8180, which
+# app-metrics.socket holds.
+Sockets=app-metrics.socket
 ExecStart=/opt/app/app serve \
 	-addr unix:/run/app/app.sock \
-	-metrics 127.0.0.1:8180 \
 	-db /var/lib/app/app.db \
 	-secure \
 	-streams 200
@@ -43,18 +41,16 @@ MemoryHigh=512M
 MemoryMax=640M
 TasksMax=256
 
-# Network: loopback only, both ways, since Prometheus connects from 127.0.0.1
-# to the metrics port (Caddy reaches the socket). The service may bind that
-# port alone and reaches no other host, but on loopback it could reach the
-# host's other services too (Caddy's admin API, databases). An app that
-# calls out adds the addresses it needs to IPAddressAllow. To listen on a
-# loopback port instead of the socket: -addr 127.0.0.1:8080,
-# SocketBindAllow=tcp:8080, and point app.caddy there; then every local
-# user can connect and name any client address.
+# Network: none of its own. Caddy comes in through the socket, Prometheus
+# through the listener systemd passes; the app connects nowhere, not to the
+# host's other services on loopback either (Caddy's admin API, databases).
+# An app that calls out (mail, object storage) replaces PrivateNetwork and
+# IPAddressDeny=any with IPAddressDeny=localhost link-local and, for DNS
+# through systemd-resolved, IPAddressAllow=127.0.0.53 127.0.0.54: the rest
+# of loopback stays closed.
+PrivateNetwork=yes
 IPAddressDeny=any
-IPAddressAllow=localhost
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SocketBindAllow=tcp:8180
 SocketBindDeny=any
 
 NoNewPrivileges=yes

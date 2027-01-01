@@ -168,12 +168,25 @@ func LogRequests(log *slog.Logger, next http.Handler) http.Handler {
 			}
 			log.LogAttrs(r.Context(), level, "request", attrs...)
 		}()
-		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), quietKey{}, quiet)))
+		serveWith(next, rec, r, quietKey{}, quiet)
 		completed = true
 	})
 }
 
 type quietKey struct{}
+
+// serveWith serves a copy of r with the value in its context, and deletes
+// the temporary files of a form that next parsed: net/http deletes only
+// those of the request it made itself.
+func serveWith(next http.Handler, w http.ResponseWriter, r *http.Request, key, value any) {
+	c := r.WithContext(context.WithValue(r.Context(), key, value))
+	defer func() {
+		if r.MultipartForm == nil && c.MultipartForm != nil {
+			c.MultipartForm.RemoveAll()
+		}
+	}()
+	next.ServeHTTP(w, c)
+}
 
 // Quiet tells LogRequests that the request is one of many alike, such as
 // the moves of a pointer that a page sends several times a second: its

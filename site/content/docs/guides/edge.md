@@ -36,7 +36,7 @@ static := edge.SecurityHeaders{CSP: edge.DefaultCSP(), HSTS: *secure}.Handler(si
 static = edge.LogRequests(log, edge.Recover(log, static))
 ```
 
-The server has no `WriteTimeout`: each write to a stream has a deadline of its own, and a server-wide timeout would cut every stream after that long. Its `ReadTimeout` gives a request's headers and body 15 s on every route, the probes and the static files too, and leaves streams alone ([Request bodies](#request-bodies)).
+The server has no `WriteTimeout`: each write to a stream has a deadline of its own, and a server-wide timeout would cut every stream after that long. `edge.BoundWrites` around its listener gives the other writes theirs, 30 s for each 64 KiB, so a client that stops reading a page loses its connection and a slow download goes on. Its `ReadTimeout` gives a request's headers and body 15 s on every route, the probes and the static files too, and leaves streams alone ([Request bodies](#request-bodies)).
 
 ```go source=template/cmd/app/main.go
 srv := &http.Server{
@@ -45,11 +45,21 @@ srv := &http.Server{
 	ReadTimeout:       15 * time.Second,
 	IdleTimeout:       2 * time.Minute,
 	ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	// Cookies, and the signals a @get sends in its address. Go's default,
+	// 1 MB, lets a few hundred requests take the unit's memory.
+	MaxHeaderBytes: 32 << 10,
 	// ReadTimeout ends a body that does not arrive, on every route, read
 	// or not, and leaves streams alone; an upload extends it with
 	// edge.Upload. No WriteTimeout: a stream gives each of its
-	// writes a deadline.
+	// writes a deadline, and edge.BoundWrites the others.
 }
+```
+
+`edge.InFlight` caps the requests open at once, for everyone and per client address, and goes around both chains. A request over the cap gets 503 or 429 before its body is read. Streams count too, so the cap per address is four times the one on streams:
+
+```go source=template/cmd/app/main.go
+busy := &edge.InFlight{Max: *streams + 500, PerClient: max(0, 4**clientStreams)}
+h, static = busy.Handler(h), busy.Handler(static)
 ```
 
 ## Sessions
@@ -112,7 +122,7 @@ header_up X-Forwarded-For {http.request.remote.host}
 header_up X-Real-IP {http.request.remote.host}
 ```
 
-`edge.ClientKey(r)` is the address as a rate-limit key: an IPv6 client counts by its /64, since one subscriber holds a whole /64 and could rotate through it.
+`edge.ClientKey(r)` is the address as a rate-limit key: an IPv6 client counts by its /64, since one subscriber holds a whole /64 and could rotate through it. Many hold a /56 or a /48: the limiters, `edge.InFlight` and the cap on streams per client count such a key under those as well, which may take four and eight times the limit.
 
 Whoever can connect to the app's listener from loopback or through its socket can name any address. On a loopback port that is every local user of the host, another app's compromised service user too. The template listens on a Unix socket of mode 0660 in a directory of mode 0750, both of the app's group, which Caddy's user joins, so only Caddy gets in ([Deploying](/docs/guides/deploying#caddy)). A proxy that connects from another address, such as a container bridge, is not believed by default: every client then counts as the proxy, and one abuser spends the limit of all. `edge.TrustedProxies(ln.Addr())` says which case a listener is, and the template logs it at start as `proxy_headers_from`.
 

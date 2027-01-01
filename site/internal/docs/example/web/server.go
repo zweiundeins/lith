@@ -112,7 +112,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	tab := r.URL.Query().Get("tab")
 	var page pageState
-	if err != nil || !validID(tab) || sse.ReadSignals(w, r, &page) != nil {
+	if err != nil || !validID(tab) || sse.ReadSignalsLimit(w, r, &page, 8<<10) != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

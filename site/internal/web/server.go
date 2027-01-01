@@ -374,7 +374,7 @@ type pageState struct {
 // (live.Options.MaxStreamsPerClient).
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, v demo.Viewer, vs []live.View) {
 	var page pageState
-	if sse.ReadSignals(w, r, &page) != nil {
+	if sse.ReadSignalsLimit(w, r, &page, 8<<10) != nil {
 		w.WriteHeader(http.StatusBadRequest) // no page of ours sends it
 		return
 	}
@@ -480,7 +480,9 @@ func (s *Server) docsFor() *docs.Docs {
 }
 
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
-	sh := s.shell(r, "Not found", "This page does not exist.", r.URL.Path, "")
+	// No path: a canonical link would repeat an address as long as the
+	// visitor likes.
+	sh := s.shell(r, "Not found", "This page does not exist.", "", "")
 	s.render(w, r, http.StatusNotFound, sh, views.NotFound())
 }
 

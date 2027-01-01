@@ -385,7 +385,8 @@ Meta is what an event records besides its data.
 ```go
 type Options struct {
 	// Batch is how many events one rebuild command applies, and how many
-	// a catch-up projector reads at a time (default 500).
+	// a catch-up projector reads at a time (default 500), fewer when they
+	// hold 4 MiB of data.
 	Batch int
 	// Retries is how many times a catch-up projector tries an event
 	// before it parks (default 8).

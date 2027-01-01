@@ -102,7 +102,7 @@ Requests by route are the app's own: this site's `internal/metrics` counts `lith
 
 ## A listener of its own
 
-The metrics never go on the public listener. The template and this site serve them on a loopback listener of their own, which the flag `-metrics` sets: `auto`, the default, is 127.0.0.1 at the public port plus 100, where the host's Prometheus scrapes every app (127.0.0.1:8180 for the template's 8080), and `off` is none. A Unix socket has no port to add 100 to, so the template's unit names the address itself, `-metrics 127.0.0.1:8180`. An address that is not loopback is refused:
+The metrics never go on the public listener. The template and this site serve them on a loopback listener of their own, which the flag `-metrics` sets: `auto`, the default, is 127.0.0.1 at the public port plus 100, where the host's Prometheus scrapes every app (127.0.0.1:8180 for the template's 8080), and `off` is none. A Unix socket has no port to add 100 to: there the listener comes from systemd, which holds 127.0.0.1:8180 in `app-metrics.socket` and passes it to the service, where `edge.Inherited("metrics")` finds it ([below](#metrics-from-the-template)). It goes before `-metrics`. An address that is not loopback is refused:
 
 ```go source=template/cmd/app/metrics.go
 host, _, err := net.SplitHostPort(flagValue)
@@ -257,21 +257,22 @@ Caddy's main file imports the sites, `import /etc/caddy/sites/*.caddy`, and Graf
 
 ### Metrics from the template
 
-An app made from the template serves its metrics from the start, with its name as their namespace and `-` as `_`: lith-new turns `app_writer_commands_total` into `visitor_log_writer_commands_total` for an app named `visitor-log`. Its unit listens on a Unix socket for Caddy, passes `-metrics 127.0.0.1:8180`, and opens loopback both ways, so that Prometheus can connect; the app may bind that port alone:
+An app made from the template serves its metrics from the start, with its name as their namespace and `-` as `_`: lith-new turns `app_writer_commands_total` into `visitor_log_writer_commands_total` for an app named `visitor-log`. Its unit listens on a Unix socket for Caddy and has no network of its own. Prometheus connects to a listener that systemd opened in the host's network, in a unit beside it:
 
-```ini source=template/deploy/app.service
+```ini source=template/deploy/app-metrics.socket
+[Socket]
+ListenStream=127.0.0.1:8180
+FileDescriptorName=metrics
+Service=app.service
 IPAddressDeny=any
 IPAddressAllow=localhost
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SocketBindAllow=tcp:8180
-SocketBindDeny=any
 ```
 
-The app reaches no other host, but on loopback it can reach the host's other services too, such as Caddy's admin API. An app that calls out to another host adds the addresses it needs to `IPAddressAllow`. Its target names the same port, labelled with the app's name:
+So the app reaches none of the host's services on loopback, such as Caddy's admin API, which can take over every site on the host. An app that calls out to another host replaces `PrivateNetwork` as the comment in `app.service` says, and loopback stays closed. Its target names the same port, labelled with the app's name:
 
 ```yaml source=template/deploy/observability/app.metrics.yml
 - targets: ['127.0.0.1:8180']
   labels: { app: app, slot: prod }
 ```
 
-Each app on a host needs a metrics port of its own. A second app from the template changes 8180 in its unit's `-metrics` and `SocketBindAllow` and in its `metrics.yml`; its `TestMetricsPort` fails until the three agree.
+Each app on a host needs a metrics port of its own. A second app from the template changes 8180 in its `-metrics.socket` unit and in its `metrics.yml`; its `TestMetricsPort` fails until the two agree.

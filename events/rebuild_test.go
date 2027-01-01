@@ -257,6 +257,18 @@ func TestNewProjectorOnOldEvents(t *testing.T) {
 	}
 }
 
+// TestRebuildOfLargeEvents: pages that end early, because their events are
+// large, lose none of them, and the swap waits for the last.
+func TestRebuildOfLargeEvents(t *testing.T) {
+	defer events.SetPageBytes(1)() // one event a page
+	f := open(t, titles(1, same))
+	f.createMany(t, 1, 120)
+	v2 := f.reopen(titles(2, strings.ToUpper))
+	r := v2.run(t, events.Options{Batch: 50})
+	waitFor(t, "the rebuild", func() bool { return status(r, "card_titles").Status == "live" })
+	v2.wantTitles(t, strings.ToUpper)
+}
+
 // A projection table with a trigger cannot be copied: the rebuild says so
 // and keeps the old table.
 func TestRebuildRefusesTriggers(t *testing.T) {

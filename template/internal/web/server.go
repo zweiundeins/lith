@@ -153,7 +153,7 @@ type pageState struct {
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	tab := r.URL.Query().Get("tab")
 	var page pageState
-	if !validID(tab) || sse.ReadSignals(w, r, &page) != nil {
+	if !validID(tab) || sse.ReadSignalsLimit(w, r, &page, 8<<10) != nil {
 		w.WriteHeader(http.StatusBadRequest) // no page of ours sends it
 		return
 	}

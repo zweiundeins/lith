@@ -325,3 +325,44 @@ func TestTaken(t *testing.T) {
 		t.Fatal("after PruneOnce: want a and r forgotten, c kept")
 	}
 }
+
+// TestPruneOnceTo: beyond the newest n keys the oldest go, whatever their
+// age, in both tables.
+func TestPruneOnceTo(t *testing.T) {
+	f := start(t, sqlite.Options{}, Options{})
+	ctx := context.Background()
+	for i := range 10 {
+		key := string(rune('a' + i))
+		if err := f.w.Do(ctx, Once(key, increment(1))); err != nil {
+			t.Fatal(err)
+		}
+		err := f.w.Do(ctx, OnceResult("r"+key, ResultFunc(func(*Tx) ([]byte, error) { return nil, nil })))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.w.Do(ctx, Func(func(tx *Tx) error {
+			for _, table := range []string{"lith_ops", "lith_results"} {
+				if _, err := tx.Exec("UPDATE "+table+" SET at = at - ? WHERE key IN (?, ?)", 100-i, key, "r"+key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []int{10, 3} {
+		if err := f.w.Do(ctx, PruneOnceTo(time.Hour, n)); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"lith_ops", "lith_results"} {
+			if got := f.count(t, "SELECT count(*) FROM "+table); got != n {
+				t.Errorf("%s keeps %d keys, want %d", table, got, n)
+			}
+		}
+	}
+	if n := f.count(t, "SELECT count(*) FROM lith_ops WHERE key IN ('h', 'i', 'j')"); n != 3 {
+		t.Error("the newest keys went")
+	}
+}

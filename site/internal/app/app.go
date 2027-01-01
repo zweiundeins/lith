@@ -5,6 +5,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -178,7 +179,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	h = edge.Compress(h)
 	h = edge.Recover(cfg.Log, h)
 	h = edge.LogRequests(cfg.Log, h)
-	h = httpMetrics.Measure(h)
+	// One count for both chains. People behind one address share its part,
+	// so it is well over the streams one address may hold.
+	busy := &edge.InFlight{Max: cmp.Or(cfg.MaxStreams, 2000) + 500, PerClient: max(0, 4*cfg.ClientStreams)}
+	h = httpMetrics.Measure(busy.Handler(h))
 
 	// The answers that are the same for everyone skip the sessions: a
 	// cookie on one that a shared cache keeps would go to everyone.
@@ -190,7 +194,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	p = edge.SecurityHeaders{CSP: edge.DefaultCSP(), HSTS: cfg.Secure}.Handler(p)
 	p = edge.Recover(cfg.Log, p)
 	p = edge.LogRequests(cfg.Log, p)
-	p = httpMetrics.Measure(p)
+	p = httpMetrics.Measure(busy.Handler(p))
 
 	ready := &edge.Ready{Log: cfg.Log}
 	ready.Add("database", func(ctx context.Context) error {
@@ -316,7 +320,8 @@ func (a *App) Close() error {
 }
 
 // sweep keeps the tables small: every demo's Sweep, the tab states gone
-// quiet, the op ids older than a day.
+// quiet, the op ids older than a day, and of both the oldest beyond
+// demo.KeepRows.
 func (a *App) sweep(ctx context.Context) {
 	t := time.NewTicker(demo.SweepEvery)
 	defer t.Stop()
@@ -334,7 +339,7 @@ func (a *App) sweep(ctx context.Context) {
 
 // SweepNow runs every sweep once, as commands.
 func (a *App) SweepNow(ctx context.Context, now time.Time) error {
-	cmds := []writer.Command{writer.Func(func(tx *writer.Tx) error { return demo.SweepTabs(tx, now) }), writer.PruneOnce(24 * time.Hour)}
+	cmds := []writer.Command{writer.Func(func(tx *writer.Tx) error { return demo.SweepTabs(tx, now, demo.KeepRows) }), writer.PruneOnceTo(24*time.Hour, demo.KeepRows)}
 	for _, d := range a.cfg.Demos {
 		if d.Sweep != nil {
 			sweep := d.Sweep

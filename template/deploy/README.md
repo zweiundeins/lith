@@ -2,7 +2,8 @@
 
 One binary and one SQLite file on a Linux server, behind Caddy. The files here:
 
-- `app.service`: the systemd unit. It runs as the `app` user, keeps the database in `/var/lib/app`, listens on the Unix socket `/run/app/app.sock` (mode 0660, in `/run/app` with mode 0750: only the `app` group gets in, which Caddy's user joins), serves its metrics on `127.0.0.1:8180`, reaches no other host and binds no other port, and is capped at 640 MB of memory.
+- `app.service`: the systemd unit. It runs as the `app` user, keeps the database in `/var/lib/app`, listens on the Unix socket `/run/app/app.sock` (mode 0660, in `/run/app` with mode 0750: only the `app` group gets in, which Caddy's user joins), has no network of its own (`PrivateNetwork`), and is capped at 640 MB of memory.
+- `app-metrics.socket`: the metrics' listener on `127.0.0.1:8180`, which systemd holds and passes to the service, for Prometheus only.
 - `app-backup.service` and `app-backup.timer`: every six hours, `app backup` copies the database (VACUUM INTO) into `/var/lib/app/backups` and keeps the newest 28 copies.
 - `app.caddy`: the site block. TLS, `reverse_proxy` to the socket with the client's address in X-Forwarded-For and X-Real-IP, request bodies of 1 MB at most, the access log in JSON with a hash in place of each tab id and without signals or redirect targets, no `encode`, and `flush_interval -1` for the streams.
 - `app-deploy`: installs a binary, restarts the unit, waits for `/healthz`, and puts the old binary back if the new one does not answer.
@@ -15,10 +16,11 @@ As root on the server, with the binary from `go tool task build` and this folder
 
 ```sh
 useradd --system --home /var/lib/app --shell /usr/sbin/nologin app
-install -m 0644 app.service app-backup.service app-backup.timer /etc/systemd/system/
+install -m 0644 app.service app-metrics.socket app-backup.service app-backup.timer /etc/systemd/system/
 install -m 0755 app-deploy /usr/local/bin/
 systemctl daemon-reload
 systemctl enable app.service app-backup.timer
+systemctl enable --now app-metrics.socket
 app-deploy ./app
 systemctl start app-backup.timer
 ```
@@ -39,6 +41,8 @@ Run as root, `caddy validate` creates the access log owned by root, and the relo
 
 The rate limits and the cap on streams per client count by the client's address, which the app takes from X-Forwarded-For when the request comes through the socket or loopback, and from the peer otherwise. It logs at start whose headers it believes (`proxy_headers_from`). On the socket that is the `app` group, so the host needs Caddy's user in it and no other user there. On a loopback port (`-addr 127.0.0.1:8080`) every local user may connect and name any address, to dodge a limit or spend someone else's: keep the socket on a host that runs other people's code. A proxy that connects from another address, such as a container bridge, is not believed, and every client then counts as the proxy.
 
+The app's server takes 32 KiB of request headers (`MaxHeaderBytes`); Caddy takes 1 MB from a client unless the `servers` block of the host's global options sets `max_header_size`. An answer gets 30 s for each 64 KiB a client has to read (`edge.BoundWrites`), and the requests open at once are capped, for everyone and per address (`edge.InFlight`).
+
 The app's server gives a request's headers and body 15 s on every route (`ReadTimeout`), and an upload's handler more while the body keeps coming (`edge.Upload`), so a client that declares a body and trickles it holds none of the app's connections longer; streams live on. Behind Caddy, since 2.11.5 `read_body_idle` (1 min by default, reset by every read) closes a client that stops sending altogether, but one that keeps trickling still holds Caddy's connection to it for as long as Caddy allows. The defence against a trickle is the app's. Caddy's `read_body` does not end streams (checked with Caddy 2.10.2), but it is global, and since Caddy 2.11.5 it also caps Caddy's idle deadline per read on every request, so a short value cuts every longer upload on the host: at most a ceiling sized to the host's slowest honest upload. The per-route `request_body { read_timeout }` no longer exists since 2.11.5 (`request_body { max_size }` limits size, not time), `min_rate` is global and averaged from the start of the body, which would cut long-lived WebSockets over HTTP/2 on other sites, and HTTP/3 has no `read_body` at all. lith leaves Caddy's timeouts to the host.
 
 ## Deploying
@@ -57,7 +61,9 @@ A host that runs several apps keeps its own configs for Caddy, Prometheus, Alloy
 
 Each goes in only where its service is installed; run the script again after changing them.
 
-The host's "lith apps" dashboard and alert rules show app once Prometheus scrapes it. Each app on a host needs a metrics port of its own: if 8180 is taken, change it in `app.service` (`-metrics` and `SocketBindAllow`) and in `observability/app.metrics.yml`. For Prometheus to connect, the unit opens loopback both ways, so app could also reach the other services that listen there (Caddy's admin API, databases); it reaches no other host. An app that calls out adds the addresses it needs to `IPAddressAllow`.
+The host's "lith apps" dashboard and alert rules show app once Prometheus scrapes it. Each app on a host needs a metrics port of its own: if 8180 is taken, change it in `app-metrics.socket` and in `observability/app.metrics.yml`. systemd holds that listener and passes it in, so app needs no way to the host's loopback, where Caddy's admin API and databases listen. An app that calls out opens its network as the comment in `app.service` says, and leaves loopback closed.
+
+An app set up before `app-metrics.socket` opens the port itself. Deploy a binary that takes the socket first (`metricsListener` in `cmd/app/metrics.go`), then install both units, `systemctl daemon-reload`, stop the app, which frees the port, `systemctl enable --now app-metrics.socket`, and start the app.
 
 ## Backups
 

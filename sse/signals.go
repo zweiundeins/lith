@@ -11,7 +11,7 @@ import (
 )
 
 // MaxSignals is the most bytes of signals ReadSignals takes from a
-// request's body.
+// request.
 const MaxSignals = 1 << 20
 
 // SignalsTimeout is how long ReadSignals waits for a request's body: a
@@ -32,7 +32,7 @@ var ErrBodyConsumed = errors.New("sse: the request's body was read before ReadSi
 // them as the datastar query parameter for GET and DELETE (and ReadSignals
 // reads HEAD like GET), and as a JSON body for every other method, @query's
 // QUERY included. A missing parameter or an empty body is no signals: v
-// stays as it is and the error is nil. A body over MaxSignals bytes fails
+// stays as it is and the error is nil. Signals over MaxSignals bytes fail
 // with an *http.MaxBytesError, bad JSON with the decoder's error, and a
 // body that has not arrived within SignalsTimeout with an error that
 // matches os.ErrDeadlineExceeded: ReadSignals sets a read deadline on the
@@ -50,12 +50,18 @@ func ReadSignals(w http.ResponseWriter, r *http.Request, v any) error {
 	return ReadSignalsLimit(w, r, v, MaxSignals)
 }
 
-// ReadSignalsLimit is ReadSignals with a limit of its own on the body.
+// ReadSignalsLimit is ReadSignals with a limit of its own on the signals, in
+// the body or in the query parameter. A stream's handler sets a small one:
+// it keeps what it read for as long as the stream is open.
 func ReadSignalsLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
 	var b []byte
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodDelete:
-		b = []byte(r.URL.Query().Get("datastar"))
+		q := r.URL.Query().Get("datastar")
+		if int64(len(q)) > limit {
+			return fmt.Errorf("sse: reading signals: %w", &http.MaxBytesError{Limit: limit})
+		}
+		b = []byte(q)
 	default:
 		if r.Body == nil || r.Body == http.NoBody {
 			return nil

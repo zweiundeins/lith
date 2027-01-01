@@ -383,7 +383,7 @@ A cache that a GET fills reads Seq before its read transaction begins: every com
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec Spec) error
 ```
 
-Serve streams the views of spec to the client until it leaves or the hub stops, and then returns nil. It sends each view's newest frame when the hub keeps it (View.Render), else a frame rendered in the next tick, then every new frame. It opens the stream once those first frames are there, or the tick that renders them has ended, and passes their length to the streams' budget (sse.Options.Frame), so the response's headers go out with the first frames: a budget with sse.BudgetOptions.Refuse lets the stream in only with room for a window that holds them. A page that a former build rendered gets the events of Spec.Refresh before the first frames, and the build signal after them. When the hub is full or stopped, or the streams' budget refuses the stream, it answers 503, or 429 to a client over Options.MaxStreamsPerClient, with no body, and returns ErrFull, ErrStopped, sse.ErrNoRoom or ErrClientFull: the status is for the page's retry, and the page tells the person in its own words. A failed write ends the stream with its error. When the hub stops, the stream sends the events of Options.Stopping, then sse.Reconnect with Spec.Reconnect. A stream that a newer one with its ID replaces ends its response cleanly and without Reconnect, so that the page does not open it again.
+Serve streams the views of spec to the client until it leaves or the hub stops, and then returns nil. It sends each view's newest frame when the hub keeps it (View.Render), else a frame rendered in the next tick, then every new frame. It opens the stream once those first frames are there, or the tick that renders them has ended, and passes their length to the streams' budget (sse.Options.Frame), so the response's headers go out with the first frames: a budget with sse.BudgetOptions.Refuse lets the stream in only with room for a window that holds them. A page that a former build rendered gets the events of Spec.Refresh before the first frames, and the build signal after them. When the hub is full or stopped, or the streams' budget refuses the stream, it answers 503, or 429 to a client over Options.MaxStreamsPerClient, with no body, and returns ErrFull, ErrStopped, sse.ErrNoRoom or ErrClientFull: the status is for the page's retry, and the page tells the person in its own words. A failed write ends the stream with its error. When the hub stops, the stream sends the events of Options.Stopping, then sse.Reconnect with Spec.Reconnect. A stream that a newer one with its ID replaces ends its response cleanly and without Reconnect, so that the page does not open it again. A HEAD request takes no place and gets the headers alone.
 
 #### func (*Hub) Stats {#Hub.Stats}
 
@@ -469,7 +469,10 @@ type Options struct {
 	// 16 leaves room for a person with many tabs, or a few people behind
 	// one address, while it takes MaxStreams/16 addresses to fill the hub.
 	// An app whose users share one address (an office, a VPN) keys a
-	// signed-in user by its account instead, or raises the cap.
+	// signed-in user by its account instead, or raises the cap. An IPv6
+	// client, whose key is its /64 (edge.ClientKey), also counts under its
+	// /56 and its /48, which may hold four and eight times as many: one
+	// subscriber often has a whole one.
 	MaxStreamsPerClient int
 	// PendingWatch is how long Watch keeps a view for a stream ID that is
 	// not open yet, for the stream that opens with it (default 10s,

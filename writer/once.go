@@ -59,22 +59,35 @@ func (o *once) Apply(tx *Tx) error {
 // PruneOnce returns a command that forgets the keys Once and OnceResult
 // recorded more than age ago. Send it now and then, hourly with an age of
 // a day, say.
-func PruneOnce(age time.Duration) Command {
+func PruneOnce(age time.Duration) Command { return PruneOnceTo(age, 0) }
+
+// PruneOnceTo is PruneOnce that also keeps at most the newest n keys of
+// Once and of OnceResult each (0: any number), for an app whose visitors
+// need no account: age alone lets a day's keys grow without a bound. A key
+// it forgets runs its command again, so n is far more than the actions in
+// the time a page retries one.
+func PruneOnceTo(age time.Duration, n int) Command {
 	return Func(func(tx *Tx) error {
 		if err := tx.w.opsTable(tx); err != nil {
 			return err
 		}
 		at := time.Now().Add(-age).Unix()
-		if _, err := tx.Exec("DELETE FROM lith_ops WHERE at < ?", at); err != nil {
+		prune := func(table string) error {
+			if _, err := tx.Exec("DELETE FROM "+table+" WHERE at < ?", at); err != nil || n <= 0 {
+				return err
+			}
+			_, err := tx.Exec("DELETE FROM "+table+" WHERE at <= (SELECT at FROM "+table+" ORDER BY at DESC LIMIT 1 OFFSET ?)", n)
 			return err
 		}
-		var n int
-		err := tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lith_results'").Scan(&n)
-		if err != nil || n == 0 {
+		if err := prune("lith_ops"); err != nil {
 			return err
 		}
-		_, err = tx.Exec("DELETE FROM lith_results WHERE at < ?", at)
-		return err
+		var results int
+		err := tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lith_results'").Scan(&results)
+		if err != nil || results == 0 {
+			return err
+		}
+		return prune("lith_results")
 	})
 }
 

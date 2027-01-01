@@ -20,7 +20,8 @@ import (
 // Options tune a Runner; zero fields take the defaults.
 type Options struct {
 	// Batch is how many events one rebuild command applies, and how many
-	// a catch-up projector reads at a time (default 500).
+	// a catch-up projector reads at a time (default 500), fewer when they
+	// hold 4 MiB of data.
 	Batch int
 	// Retries is how many times a catch-up projector tries an event
 	// before it parks (default 8).
@@ -454,11 +455,11 @@ func createCopy(tx *writer.Tx, t, copy string, version int) error {
 // for a later command to drop. Readers see the old tables until the swap
 // commits, and the new ones from then on.
 func (r *Runner) batch(tx *writer.Tx, p *projector, pos int64) (next int64, done bool, err error) {
-	evs, err := page(tx.Context(), tx, p.kind, pos, r.opts.Batch)
+	evs, more, err := page(tx.Context(), tx, p.kind, pos, r.opts.Batch)
 	if err != nil {
 		return pos, false, err
 	}
-	done = len(evs) < r.opts.Batch
+	done = !more
 	if done {
 		r.st.local(tx).forget()
 	}
@@ -554,7 +555,7 @@ func (r *Runner) catchUp(ctx context.Context, p *projector, pos int64, wake chan
 		}
 		var evs []Raw
 		err := r.db.View(ctx, func(tx *sql.Tx) (err error) {
-			evs, err = page(ctx, tx, p.kind, pos, r.opts.Batch)
+			evs, _, err = page(ctx, tx, p.kind, pos, r.opts.Batch)
 			return err
 		})
 		if err != nil {

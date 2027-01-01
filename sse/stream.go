@@ -35,8 +35,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +42,7 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/zweiundeins/lith/internal/accept"
 	"github.com/zweiundeins/lith/internal/shutdown"
 )
 
@@ -108,6 +107,10 @@ const (
 // ErrClosed is returned by writes to a closed stream.
 var ErrClosed = errors.New("sse: stream closed")
 
+// ErrHead is returned by Open for a HEAD request, which it has answered
+// with a stream's headers: the handler returns. No stream is open.
+var ErrHead = errors.New("sse: a HEAD request opens no stream")
+
 type encoder interface {
 	Write(p []byte) (int, error)
 	Flush() error
@@ -156,10 +159,18 @@ type Stream struct {
 // Open starts an event stream on w: it picks the encoding from the
 // request's Accept-Encoding, sends the headers and flushes them. The
 // stream ends when the request's context ends. The handler must Close
-// the stream before it returns.
+// the stream before it returns. A HEAD request opens no stream: Open
+// answers it with the headers alone and returns ErrHead. Its answer has no
+// body, so a proxy sends the next request on the same connection, where it
+// would wait for as long as the stream lived.
 func Open(w http.ResponseWriter, r *http.Request, o Options) (*Stream, error) {
 	if err := r.Context().Err(); err != nil {
 		return nil, context.Cause(r.Context())
+	}
+	if r.Method == http.MethodHead {
+		setHeaders(w.Header())
+		w.WriteHeader(http.StatusOK)
+		return nil, ErrHead
 	}
 	if o.WriteTimeout <= 0 {
 		o.WriteTimeout = 10 * time.Second
@@ -228,10 +239,7 @@ func Open(w http.ResponseWriter, r *http.Request, o Options) (*Stream, error) {
 		return nil, err
 	}
 	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Accel-Buffering", "no")
-	h.Add("Vary", "Accept-Encoding")
+	setHeaders(h)
 	if s.encoding != "" {
 		h.Set("Content-Encoding", s.encoding)
 	}
@@ -241,6 +249,13 @@ func Open(w http.ResponseWriter, r *http.Request, o Options) (*Stream, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func setHeaders(h http.Header) {
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+	h.Add("Vary", "Accept-Encoding")
 }
 
 // Encoding is the stream's content coding: Zstd, Brotli, Gzip or "".
@@ -623,7 +638,8 @@ func (s *Stream) start() (due time.Time, timeout time.Duration, err error) {
 
 // finish ends a write that failed with err, or else clears its deadline,
 // also one that abort has set: net/http writes the end of the response after
-// the handler returns, and a deadline left behind would cut it. A write that
+// the handler returns, and a deadline left behind would cut it, or the next
+// answer on the connection. edge.BoundWrites gives that end its own. A write that
 // the end of the request's context overtook fails even so, unless the server
 // ends the stream: its client is still there.
 func (s *Stream) finish(err error) error {
@@ -708,41 +724,7 @@ func (s *Stream) fail(err error) error {
 
 // Negotiate picks the coding for an Accept-Encoding header: the
 // acceptable one with the highest q-value, zstd before brotli before
-// gzip when they tie, or "" for none.
+// gzip when they tie, or "" for none. A header over 1 KB accepts nothing.
 func Negotiate(acceptEncoding string) string {
-	best, bestQ := "", 0.0
-	for _, c := range [...]string{Zstd, Brotli, Gzip} {
-		if q := qvalue(acceptEncoding, c); q > bestQ {
-			best, bestQ = c, q
-		}
-	}
-	return best
-}
-
-// qvalue is the weight the header gives to coding, from its own entry or
-// else from "*" (0 when neither is listed).
-func qvalue(header, coding string) float64 {
-	star := 0.0
-	for part := range strings.SplitSeq(header, ",") {
-		name, params, _ := strings.Cut(part, ";")
-		name = strings.TrimSpace(name)
-		q := 1.0
-		for p := range strings.SplitSeq(params, ";") {
-			k, v, _ := strings.Cut(p, "=")
-			if strings.EqualFold(strings.TrimSpace(k), "q") {
-				f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-				if err != nil {
-					f = 0
-				}
-				q = f
-			}
-		}
-		if strings.EqualFold(name, coding) {
-			return q
-		}
-		if name == "*" {
-			star = q
-		}
-	}
-	return star
+	return accept.Negotiate(acceptEncoding, []string{Zstd, Brotli, Gzip})
 }

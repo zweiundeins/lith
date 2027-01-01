@@ -105,13 +105,16 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 	c.configure()
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 	c.secure = s.Port == 465 || s.implicit
-	if c.secure {
-		c.conn, err = (&tls.Dialer{Config: c.conf}).DialContext(ctx, "tcp", addr)
-	} else {
-		c.conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	plain, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err == nil {
+		defer plain.Close()
+		c.conn = &cappedConn{Conn: plain, left: maxReplies}
+		if c.secure {
+			tc := tls.Client(c.conn, c.conf)
+			c.conn, err = tc, tc.HandshakeContext(ctx)
+		}
 	}
 	if err == nil {
-		defer c.conn.Close()
 		// Ends every read and write under way, at the timeout too.
 		defer context.AfterFunc(ctx, func() { c.conn.SetDeadline(time.Unix(1, 0)) })()
 		err = c.send(to, msg)
@@ -123,6 +126,25 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 		return fmt.Errorf("mail: %w: %w", context.Cause(ctx), err)
 	}
 	return err
+}
+
+// maxReplies is how much a server may send in a session, the certificates
+// of its TLS handshake included: net/smtp keeps a reply whole, whatever its
+// length.
+const maxReplies = 256 << 10
+
+type cappedConn struct {
+	net.Conn
+	left int
+}
+
+func (c *cappedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, fmt.Errorf("mail: the server sent more than %d KB", maxReplies>>10)
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.left)])
+	c.left -= n
+	return n, err
 }
 
 // session is one connection and the mail it carries.

@@ -341,6 +341,33 @@ func TestReconnect(t *testing.T) {
 	}
 }
 
+// TestNotFoundKeepsNoPath: the 404 page is as long for a long address as
+// for a short one, and every other page has its canonical link.
+func TestNotFoundKeepsNoPath(t *testing.T) {
+	_, base := apptest.Start(t)
+	get := func(path string) (int, string) {
+		t.Helper()
+		res, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(b)
+	}
+	short, a := get("/nowhere")
+	long, b := get("/" + strings.Repeat("nowhere", 2000))
+	if short != http.StatusNotFound || long != http.StatusNotFound || len(b) > len(a)+100 || strings.Contains(b, "nowhere") || strings.Contains(a, "canonical") {
+		t.Errorf("404 pages of %d and %d bytes (%d, %d)", len(a), len(b), short, long)
+	}
+	if _, docs := get("/docs"); !strings.Contains(docs, `<link rel="canonical" href="`+base+`/docs"`) {
+		t.Error("/docs has no canonical link")
+	}
+}
+
 func TestSweep(t *testing.T) {
 	a, _ := apptest.Start(t)
 	if err := a.SweepNow(context.Background(), time.Now()); err != nil {

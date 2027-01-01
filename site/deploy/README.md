@@ -2,7 +2,8 @@
 
 lith's website (lith.zweiundeins.gmbh) is one binary and one SQLite file, behind Caddy, on the same host as the other apps. The files here:
 
-- `lith-site.service`: the systemd unit. It runs as the `lith-site` user, keeps the database in `/var/lib/lith-site`, serves the site on the Unix socket `/run/lith-site/lith-site.sock` (mode 0660, in `/run/lith-site` with mode 0750: only the `lith-site` group gets in, which Caddy's user joins) and its metrics on `127.0.0.1:8197`, connects nowhere and may bind no other port. Memory: `MemoryHigh=224M`, `MemoryMax=256M`, `GOMEMLIMIT=192MiB`, at most 300 open streams. `CPUWeight=50` lets the host's other apps go first when the cores are busy.
+- `lith-site.service`: the systemd unit. It runs as the `lith-site` user, keeps the database in `/var/lib/lith-site`, serves the site on the Unix socket `/run/lith-site/lith-site.sock` (mode 0660, in `/run/lith-site` with mode 0750: only the `lith-site` group gets in, which Caddy's user joins), has no network of its own (`PrivateNetwork`), so it reaches nothing on the host, and may bind no port. Memory: `MemoryHigh=224M`, `MemoryMax=256M`, `GOMEMLIMIT=192MiB`, at most 300 open streams. `CPUWeight=50` lets the host's other apps go first when the cores are busy.
+- `lith-site-metrics.socket`: the metrics' listener on `127.0.0.1:8197`, which systemd holds and passes to the service, for Prometheus only.
 - `lith-site.env.example`: optional settings, installed as `/etc/lith-site/lith-site.env`.
 - `lith-site.caddy`: the site block. TLS, `reverse_proxy` to the socket with the client's address in X-Forwarded-For and X-Real-IP, request bodies of 1 MB at most, the access log in JSON at `/var/log/caddy/lith-access.log` with a hash in place of each tab id, no `encode`, and `flush_interval -1` for the streams.
 - `lith-site-deploy`: installs a binary, restarts the unit, waits for `/healthz` (on the socket, or on `127.0.0.1:8097` while the unit from before the socket runs), and puts the old binary back if the new one does not answer.
@@ -17,11 +18,12 @@ As root on the server, with the binary from `go tool task build` and this folder
 
 ```sh
 useradd --system --home /var/lib/lith-site --shell /usr/sbin/nologin lith-site
-install -m 0644 lith-site.service /etc/systemd/system/
+install -m 0644 lith-site.service lith-site-metrics.socket /etc/systemd/system/
 install -D -m 0640 -g lith-site lith-site.env.example /etc/lith-site/lith-site.env
 install -m 0755 lith-site-deploy /usr/local/bin/
 systemctl daemon-reload
 systemctl enable lith-site.service
+systemctl enable --now lith-site-metrics.socket
 lith-site-deploy ./lith-site
 ```
 
@@ -48,9 +50,11 @@ A host set up before the socket runs the site on `127.0.0.1:8097`. CI deploys on
 ```sh
 bash setup-host.sh                    # caddy joins lith-site; lith-site-deploy is reinstalled only with a key
 install -m 0755 lith-site-deploy /usr/local/bin/
-install -m 0644 lith-site.service /etc/systemd/system/
+install -m 0644 lith-site.service lith-site-metrics.socket /etc/systemd/system/
 systemctl daemon-reload
-systemctl restart lith-site           # now on /run/lith-site/lith-site.sock
+systemctl stop lith-site              # frees the metrics port for the socket unit
+systemctl enable --now lith-site-metrics.socket
+systemctl start lith-site             # now on /run/lith-site/lith-site.sock
 install -m 0644 lith-site.caddy /etc/caddy/sites/
 caddy validate --config /etc/caddy/Caddyfile
 systemctl restart caddy               # a restart, for the new group
@@ -58,7 +62,19 @@ systemctl restart caddy               # a restart, for the new group
 
 The new `lith-site-deploy` asks the socket when it is there and the port otherwise, so either order of deploys works.
 
-`-base` in the unit is the public URL: canonical links, the Open Graph image and the sitemap start with it. A move to another domain changes it, the Caddy block, the probe targets and the URL in the deploy workflow together. Another metrics port changes `-metrics`, `SocketBindAllow` and `observability/lith-site.metrics.yml`.
+`-base` in the unit is the public URL: canonical links, the Open Graph image and the sitemap start with it. A move to another domain changes it, the Caddy block, the probe targets and the URL in the deploy workflow together. Another metrics port changes `lith-site-metrics.socket` and `observability/lith-site.metrics.yml`.
+
+### Moving the metrics to the socket unit
+
+A host set up before `lith-site-metrics.socket` runs a unit that opens the metrics port itself and may reach every service on loopback. Once the binary that takes the socket is deployed, as root from this folder:
+
+```sh
+install -m 0644 lith-site.service lith-site-metrics.socket /etc/systemd/system/
+systemctl daemon-reload
+systemctl stop lith-site              # frees the port; the pages reconnect
+systemctl enable --now lith-site-metrics.socket
+systemctl start lith-site
+```
 
 ### Deploys from CI
 

@@ -18,12 +18,12 @@ RuntimeDirectoryMode=0750
 WorkingDirectory=/var/lib/lith-site
 # Optional: LITH_SITE_* settings the command line leaves out.
 EnvironmentFile=-/etc/lith-site/lith-site.env
-# The site on the socket for Caddy, /metrics on 127.0.0.1:8197 for
-# Prometheus only. Logs go to stdout as JSON, one object per line, for
-# journald and Alloy.
+# The site on the socket for Caddy. Prometheus scrapes 127.0.0.1:8197, which
+# lith-site-metrics.socket holds. Logs go to stdout as JSON, one object per
+# line, for journald and Alloy.
+Sockets=lith-site-metrics.socket
 ExecStart=/opt/lith-site/lith-site serve \
 	-addr unix:/run/lith-site/lith-site.sock \
-	-metrics 127.0.0.1:8197 \
 	-db /var/lib/lith-site/site.db \
 	-base https://lith.zweiundeins.gmbh \
 	-secure \
@@ -52,13 +52,12 @@ TasksMax=128
 # demos cannot slow the apps beside it down when the cores are busy.
 CPUWeight=50
 
-# Network: loopback only, both ways. Prometheus connects from 127.0.0.1,
-# Caddy through the socket; the site itself connects nowhere, not even to
-# DNS. It may bind its metrics port and no other.
+# Network: none of its own. Caddy comes in through the socket, Prometheus
+# through the listener systemd passes; the site connects nowhere, not to the
+# host's other services on loopback either, such as Caddy's admin API.
+PrivateNetwork=yes
 IPAddressDeny=any
-IPAddressAllow=localhost
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-SocketBindAllow=tcp:8197
 SocketBindDeny=any
 
 NoNewPrivileges=yes

@@ -348,7 +348,7 @@ A stream that reconnects after a deploy renders its views afresh, but the rest o
 
 Signals, not headers. Datastar 1.0.5 builds a `@get`'s headers once, as the expression runs, and when it opens the stream again by itself, a retry after a broken connection or a hidden tab shown again, it sends those headers but reads the signals afresh. A build in a header stays the one the page reported first, though lith patched `$_build` meanwhile, so a hidden tab shown again after a deploy is refreshed every time; and a typed flag in a header stays false after the person typed, so their page is morphed. Datastar cancels a request by its method and the URL the expression names, before it adds the signals, so a stream opened again still aborts the old request; the hub ends a stream that a newer one with its `ID` replaces, too.
 
-The stream handler reads the signals with `sse.ReadSignals(w, r, &page)`, which reads a GET's from its query parameter, into:
+The stream handler reads the signals with `sse.ReadSignalsLimit(w, r, &page, 8<<10)`, which reads a GET's from its query parameter, into:
 
 ```go source=site/internal/docs/example/web/server.go
 type pageState struct {
