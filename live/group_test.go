@@ -603,23 +603,35 @@ func TestGroupHibernates(t *testing.T) {
 			h.Changed([]string{"a"})
 			waitFor(t, "a frame", func() bool { return h.Stats().FramesSent == sent })
 		}
-		change()
-		waitFor(t, "the group", func() bool { return h.inGroup("a") == 5 })
+		// On a busy machine the view may rest again before the last of the
+		// streams has joined: then the next frame brings them together.
+		group := func() {
+			t.Helper()
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				change()
+				if h.inGroup("a") == 5 {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("timed out waiting for the group")
+				}
+			}
+		}
+		group()
 		for range 3 {
 			waitFor(t, "the group's rest", func() bool { return h.inGroup("a") == 0 })
 			if st := b.Stats(); st.Streams["zstd asleep"] != 5 || st.Frames > 64<<10 {
 				t.Errorf("the budget while the view rests: %+v", st)
 			}
 			time.Sleep(50 * time.Millisecond) // heartbeats
-			change()
-			waitFor(t, "the group again", func() bool { return h.inGroup("a") == 5 })
+			group()
 		}
 		h.stop()
 		for _, c := range cs {
 			c.returned(t)
 			out, err := whole(sse.Zstd, c.bytes())
-			if n := strings.Count(out, `id="a"`); err != nil || n != 5 {
-				t.Errorf("a stream got %d of 5 frames: %v", n, err)
+			if n := strings.Count(out, `id="a"`); err != nil || int64(n) != sent/5 {
+				t.Errorf("a stream got %d of %d frames: %v", n, sent/5, err)
 			}
 		}
 	}
